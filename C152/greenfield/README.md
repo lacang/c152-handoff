@@ -2,14 +2,19 @@
 
 这是 C152 独立重写的新固件目录。它不依赖 `impl/`、`impl_v3/` 或旧尝试的源码；旧文件保持原样。
 
-## 第一个可见目标
+## 当前实现
 
-本版只验证设备基础输入输出：
+- 黄色 A 键按住采集、松开停止；15 秒自动上限。
+- 固定为 16 kHz、单声道、16-bit PCM，最多 480,000 字节；缓冲从 PSRAM 分配。
+- 屏幕显示聆听、采集完成、播放、停止或错误状态；麦克风只在 A 键按住时启用。
+- B 键在本地回放刚才录下的片段，再按 B 可立即停止。这是验证设备录放硬件的本地监听路径，不是 Hermes 回复。
+- 触摸坐标与轻触状态保留在屏幕下方。
 
-- 初始化 StopWatch 显示屏并显示交互页面。
-- 触摸时显示实时坐标，释放时识别点击/上下左右滑动。
-- A、B 两个可编程按键分别给出屏幕和串口反馈。
-- 串口日志固定为 115200 baud。
+## 端到端对讲状态
+
+**尚未连接 Hermes 在线语音对话。** Issue #10 的只读后端核查报告指出当前服务仅提供文本 `/v1/chat/completions`，没有设备可调用的音频上传/合成路由。源码没有包含 Wi-Fi 密码、设备令牌或假设中的服务 URL，也不会把录音自动发送。
+
+后端路由确认后，设备适配需要使用 HTTPS、可撤销的设备凭据，并约定整段音频上传、回复文本和播放音频格式；本固件暂时只落实并暴露本地 PCM 捕获/播放路径。录音数据在下一次按键采集时覆盖，当前会话结束或掉电后不保存。
 
 这是后续数字生命动画、按键语音对话和 Hermes 联动的底层基础。当前还没有语音、网络连接、宠物动画或正式产品 UI。
 
@@ -21,6 +26,7 @@ M5Stack 官方将 StopWatch 标为 SKU C152，主控 ESP32-S3R8，466×466 AMOLE
 
 - 硬件与官方软件资料：https://docs.m5stack.com/en/core/StopWatch
 - M5Unified 触摸 API 示例：https://github.com/m5stack/M5Unified/tree/0.3.1/examples/Basic/Touch/DragDrop
+- M5Unified 麦克风录音 API 示例：https://github.com/m5stack/M5Unified/blob/0.3.1/examples/Basic/Microphone/Microphone.ino
 - M5Unified 0.3.1、M5GFX 0.3.1、M5PM1 1.0.7、M5IOE1 1.0.9 作为依赖版本固定在 `platformio.ini`。
 
 ## 本地构建
@@ -32,7 +38,9 @@ cd C152/greenfield
 pio run -e m5stack-stopwatch
 ```
 
-烧录及串口监视需要所有者明确安排设备验收窗口；本任务未执行这些操作。
+最近一次最终构建（2026-11-30）：PlatformIO Core 6.2.0，环境 `m5stack-stopwatch`，退出码 0；固件 575,888 字节，SHA-256 `9a4988d0f713bf131f12d284a5d956afc9ca69d05819c282a9d7cfa3b732c044`。产物位于 `.pio/build/m5stack-stopwatch/firmware.bin`。
+
+烧录、串口监视和录放真机验收尚未执行。**编译通过不代表设备端录放已验证。**
 
 ## 当前证据状态
 
