@@ -2,44 +2,41 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
-#include <esp_heap_caps.h>
+#include "bridge_client.h"
 
 namespace {
 constexpr uint32_t kSampleRate = 16000;
 constexpr size_t kSamplesPerBlock = 1600;  // 100 ms, mono PCM16
-constexpr size_t kBytesPerSecond = kSampleRate * sizeof(int16_t);
-constexpr size_t kMinimumCaptureBytes = kBytesPerSecond * 180;  // 3 minutes minimum
-constexpr size_t kCaptureReserveBytes = 512 * 1024;             // leave room for runtime/UI
+constexpr size_t kTtsFrameSamples = 640;  // 40 ms, mono PCM16
 
-enum class UiState : uint8_t { kReady, kWarming, kListening, kCaptured, kPlaying, kStopped, kError };
+enum class UiState : uint8_t { kReady, kWarming, kListening, kPlaying, kStopped, kError };
 
-int16_t* capture = nullptr;
 int16_t mic_blocks[2][kSamplesPerBlock];
-std::atomic<size_t> captured_samples{0};
-std::atomic<bool> capture_full{false};
+int16_t tts_frame[kTtsFrameSamples];
 size_t mic_block_index = 0;
-size_t last_clip_samples = 0;
-size_t capture_capacity_samples = 0;
-size_t capture_capacity_bytes = 0;
 uint32_t capture_started_ms = 0;
 uint32_t mic_warmup_until_ms = 0;
+uint32_t last_display_update_ms = 0;
 std::atomic<UiState> state{UiState::kReady};
 bool mic_started = false;
 bool speaker_started = false;
 bool touch_active = false;
+bool touch_released = false;
+uint8_t mode_index = 0;
+char last_bridge_status[48] = "";
+char last_bridge_text[112] = "";
 int touch_x = 0;
 int touch_y = 0;
 char last_gesture[20] = "NONE";
 
 const char* state_text() {
   switch (state) {
-    case UiState::kReady: return "READY  Hold A to talk";
+    case UiState::kReady: return Bridge.statusText();
     case UiState::kWarming: return "MIC WARMING  Keep holding A";
     case UiState::kListening: return "LISTENING  Release A to send";
-    case UiState::kCaptured: return "CAPTURED  B plays local monitor";
-    case UiState::kPlaying: return "PLAYING  B stops";
+    case UiState::kPlaying: return "HERMES VOICE  A interrupts";
     case UiState::kStopped: return "STOPPED  Hold A to retry";
-    case UiState::kError: return "MIC / MEMORY ERROR";
+    case UiState::kError: return "VOICE / NETWORK ERROR";
   }
   return "ERROR";
 }
@@ -57,39 +54,35 @@ void draw_ui() {
   M5.Display.drawCenterString(state_text(), width / 2, 128);
   M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   char line[64];
-  const size_t samples = captured_samples.load(std::memory_order_acquire);
-  snprintf(line, sizeof(line), "16 kHz PCM %u / %u sec",
-           static_cast<unsigned>(samples / kSampleRate),
-           static_cast<unsigned>(capture_capacity_samples / kSampleRate));
+  const uint32_t elapsed = mic_started ? (millis() - capture_started_ms) / 1000 : 0;
+  snprintf(line, sizeof(line), "16 kHz PCM streaming  %lu sec", static_cast<unsigned long>(elapsed));
   M5.Display.drawCenterString(line, width / 2, 178);
+  M5.Display.setTextSize(1);
+  snprintf(line, sizeof(line), "MODE %s  (tap screen to change)", Bridge.modeText());
+  M5.Display.drawCenterString(line, width / 2, 216);
+  M5.Display.drawCenterString(Bridge.textLine(), width / 2, 244);
+  M5.Display.setTextSize(2);
   if (touch_active) {
     snprintf(line, sizeof(line), "TOUCH %03d,%03d  %s", touch_x, touch_y, last_gesture);
   } else {
-    snprintf(line, sizeof(line), "A: RECORD     B: PLAY / STOP");
+    snprintf(line, sizeof(line), "A: TALK / INTERRUPT    B: STOP");
   }
   M5.Display.drawCenterString(line, width / 2, height - 64);
   M5.Display.drawCenterString("MIC IS ACTIVE ONLY WHILE A IS HELD", width / 2, height - 32);
   M5.Display.endWrite();
 }
 
-// Runs on M5Unified's capture task. Copy each released block into bounded
-// PSRAM; never draw, allocate, or block in this callback.
+// Runs on M5Unified's capture task. Queue fixed-size frames only; network I/O
+// and display work stay in loop(). No full recording is accumulated in RAM.
 void on_mic_block(void*, void* data, size_t length) {
-  if (state != UiState::kListening || capture == nullptr || millis() < mic_warmup_until_ms) return;
-  size_t old = captured_samples.load(std::memory_order_relaxed);
-  const size_t count = length < kSamplesPerBlock ? length : kSamplesPerBlock;
-  if (old >= capture_capacity_samples || count > capture_capacity_samples - old) {
-    capture_full.store(true, std::memory_order_release);
-    return;
-  }
-  memcpy(capture + old, data, count * sizeof(int16_t));
-  captured_samples.store(old + count, std::memory_order_release);
-  if (old + count >= capture_capacity_samples) capture_full.store(true, std::memory_order_release);
+  if (state != UiState::kListening || data == nullptr || millis() < mic_warmup_until_ms) return;
+  Bridge.pushPcm(static_cast<const int16_t*>(data), length);
 }
 
 void begin_capture() {
-  if (capture == nullptr) {
-    state = UiState::kError;
+  if (!Bridge.ready()) {
+    state = UiState::kReady;
+    draw_ui();
     return;
   }
   const bool barge_in = speaker_started || state == UiState::kPlaying;
@@ -97,62 +90,50 @@ void begin_capture() {
     M5.Speaker.stop();
     Serial.println("BARGE_IN source=button_A action=stop_playback_start_capture");
   }
+  // A always owns the microphone: cancel an older turn even if its first audio
+  // packet has not arrived yet, then start a fresh turn.
+  Bridge.interruptTurn();
+  if (!Bridge.startTurn(Bridge.modeText())) {
+    state = UiState::kError;
+    draw_ui();
+    return;
+  }
   M5.Speaker.end();
   speaker_started = false;
-  captured_samples.store(0, std::memory_order_release);
-  capture_full.store(false, std::memory_order_release);
   mic_block_index = 0;
   state = UiState::kWarming;
   if (!M5.Mic.begin()) {
+    Bridge.interruptTurn();
     state = UiState::kError;
     return;
   }
   mic_started = true;
   capture_started_ms = millis();
-  mic_warmup_until_ms = capture_started_ms + 1000;
+  mic_warmup_until_ms = capture_started_ms + 150;
   Serial.println("PTT_START rate=16000 channels=1 format=pcm_s16le");
   draw_ui();
 }
 
 void end_capture() {
   if (!mic_started) return;
-  state = UiState::kCaptured;
   M5.Mic.end();  // waits for the capture task to finish; pending requests may be dropped
   mic_started = false;
-  last_clip_samples = captured_samples.load(std::memory_order_acquire);
-  Serial.printf("PTT_STOP samples=%u bytes=%u duration_ms=%u\n",
-                static_cast<unsigned>(last_clip_samples),
-                static_cast<unsigned>(last_clip_samples * sizeof(int16_t)),
-                static_cast<unsigned>(millis() - capture_started_ms));
-  draw_ui();
-}
-
-void start_local_playback() {
-  if (last_clip_samples == 0 || capture == nullptr) return;
-  if (mic_started) end_capture();
-  if (!M5.Speaker.begin()) {
-    state = UiState::kError;
-    draw_ui();
-    return;
-  }
-  speaker_started = true;
-  M5.Speaker.setVolume(180);
-  if (!M5.Speaker.playRaw(capture, last_clip_samples, kSampleRate, false, 1, 0)) {
-    M5.Speaker.end();
-    speaker_started = false;
-    state = UiState::kError;
-    draw_ui();
-    return;
-  }
-  state = UiState::kPlaying;
-  Serial.printf("LOCAL_MONITOR_START samples=%u\n", static_cast<unsigned>(last_clip_samples));
+  Bridge.endTurn();
+  state = UiState::kReady;
+  Serial.printf("PTT_STOP duration_ms=%lu streaming=1\n",
+                static_cast<unsigned long>(millis() - capture_started_ms));
   draw_ui();
 }
 
 void stop_playback() {
+  if (mic_started) {
+    M5.Mic.end();
+    mic_started = false;
+  }
   M5.Speaker.stop();
   M5.Speaker.end();
   speaker_started = false;
+  Bridge.interruptTurn();
   state = UiState::kStopped;
   Serial.println("PLAYBACK_STOP button=B");
   draw_ui();
@@ -167,6 +148,7 @@ void update_touch() {
     touch_y = point.y;
   } else if (touch_active) {
     touch_active = false;
+    touch_released = true;
     snprintf(last_gesture, sizeof(last_gesture), "TAP/RELEASE");
   }
 }
@@ -177,27 +159,55 @@ void setup() {
   M5.begin(config);
   Serial.begin(115200);
   M5.Display.setRotation(0);
-  const size_t largest_psram_block = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (largest_psram_block > kCaptureReserveBytes) {
-    capture_capacity_bytes = (largest_psram_block - kCaptureReserveBytes) & ~size_t(1);
-  }
-  if (capture_capacity_bytes >= kMinimumCaptureBytes) {
-    capture = static_cast<int16_t*>(heap_caps_malloc(capture_capacity_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (capture != nullptr) capture_capacity_samples = capture_capacity_bytes / sizeof(int16_t);
-  }
-  if (capture == nullptr) state = UiState::kError;
   M5.Mic.setBufferReleaseCallback(nullptr, on_mic_block);
-  Serial.printf("C152 PTT ready psram=%s largest_block=%u capture_bytes=%u max_seconds=%u min_seconds=%u\n",
-                capture ? "ok" : "failed", static_cast<unsigned>(largest_psram_block),
-                static_cast<unsigned>(capture_capacity_bytes),
-                static_cast<unsigned>(capture_capacity_samples / kSampleRate),
-                static_cast<unsigned>(kMinimumCaptureBytes / kBytesPerSecond));
+  Bridge.begin();
+  Serial.println("C152 PTT ready mode=streaming frame_ms=40 local_recording_buffer=none");
   draw_ui();
 }
 
 void loop() {
   M5.update();
+  Bridge.loop();
   update_touch();
+
+  if (mic_started && (!Bridge.ready() || !Bridge.turnActive())) {
+    M5.Mic.end();
+    mic_started = false;
+    state = Bridge.ready() ? UiState::kError : UiState::kReady;
+    Serial.printf("PTT_ABORT reason=%s\n", Bridge.ready() ? "turn_cancelled" : "bridge_disconnected");
+    draw_ui();
+  }
+  if (speaker_started && !Bridge.ready()) {
+    M5.Speaker.stop();
+    M5.Speaker.end();
+    speaker_started = false;
+    state = UiState::kReady;
+    draw_ui();
+  }
+  if (mic_started && millis() - last_display_update_ms >= 1000) {
+    last_display_update_ms = millis();
+    draw_ui();
+  }
+
+  if (touch_released) {
+    touch_released = false;
+    if (!mic_started && !speaker_started && !Bridge.turnActive()) {
+      static const char* modes[] = {"auto", "work", "companion"};
+      mode_index = (mode_index + 1) % 3;
+      Bridge.setMode(modes[mode_index]);
+      draw_ui();
+    }
+  }
+
+  const char* bridge_status = Bridge.statusText();
+  const char* bridge_text = Bridge.textLine();
+  const bool status_changed = strncmp(bridge_status, last_bridge_status, sizeof(last_bridge_status)) != 0;
+  const bool text_changed = strncmp(bridge_text, last_bridge_text, sizeof(last_bridge_text)) != 0;
+  if (status_changed || text_changed) {
+    snprintf(last_bridge_status, sizeof(last_bridge_status), "%s", bridge_status);
+    snprintf(last_bridge_text, sizeof(last_bridge_text), "%s", bridge_text);
+    if (!mic_started && !speaker_started && state != UiState::kStopped) draw_ui();
+  }
 
   // A is the highest-priority user input: press immediately preempts playback.
   if (M5.BtnA.wasPressed()) begin_capture();
@@ -206,29 +216,34 @@ void loop() {
     draw_ui();
   }
   if (M5.BtnA.isPressed() && (state == UiState::kListening || state == UiState::kWarming)) {
-    // Back-pressure: record() returns false while both driver slots are busy.
-    if (capture_full.load(std::memory_order_acquire)) {
-      Serial.println("PTT_BUFFER_FULL stopping=psram_capacity_reached");
-      end_capture();
-    } else {
-      const size_t index = mic_block_index;
-      if (M5.Mic.record(mic_blocks[index], kSamplesPerBlock, kSampleRate, false)) {
-        mic_block_index ^= 1;
-      }
+    const size_t index = mic_block_index;
+    if (M5.Mic.record(mic_blocks[index], kSamplesPerBlock, kSampleRate, false)) {
+      mic_block_index ^= 1;
     }
   }
   if (M5.BtnA.wasReleased() && (state == UiState::kListening || state == UiState::kWarming)) end_capture();
 
   if (M5.BtnB.wasPressed()) {
     if (state == UiState::kPlaying) stop_playback();
-    else if (state == UiState::kCaptured || state == UiState::kStopped) start_local_playback();
+    else if (Bridge.ready()) stop_playback();
+  }
+
+  if (!mic_started && !M5.Speaker.isPlaying() && Bridge.takeTtsFrame(tts_frame, kTtsFrameSamples)) {
+    if (M5.Speaker.begin()) {
+      M5.Speaker.setVolume(180);
+      speaker_started = M5.Speaker.playRaw(tts_frame, kTtsFrameSamples, kSampleRate, false, 1, 0);
+      if (speaker_started) {
+        state = UiState::kPlaying;
+        draw_ui();
+      }
+    }
   }
 
   if (speaker_started && state == UiState::kPlaying && !M5.Speaker.isPlaying()) {
     M5.Speaker.end();
     speaker_started = false;
-    state = UiState::kCaptured;
-    Serial.println("LOCAL_MONITOR_DONE");
+    state = UiState::kReady;
+    Serial.println("TTS_FRAME_DONE");
     draw_ui();
   }
   M5.delay(5);

@@ -1,0 +1,23 @@
+[Unit]
+Description=C152 voice bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=c152-bridge
+Group=c152-bridge
+WorkingDirectory=/opt/c152-bridge
+EnvironmentFile=/etc/c152-bridge/bridge.env
+ExecStart=/opt/c152-bridge/.venv/bin/python -m c152_bridge.app
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/c152-bridge
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

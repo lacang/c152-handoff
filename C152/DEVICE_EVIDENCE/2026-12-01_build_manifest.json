@@ -1,0 +1,15 @@
+{
+  "product": "C152 StopWatch PTT/WSS client",
+  "date": "2026-12-01",
+  "environment": "m5stack-stopwatch",
+  "command": "pio run -e m5stack-stopwatch",
+  "result": "success",
+  "firmware": "c152-ptt-wss-20261201.bin",
+  "firmware_bytes": 599440,
+  "firmware_sha256": "0b0446beeb70a6b5753da77979305b3954397ac1638bbe3e2504a9c9ce0ce83f",
+  "build_log": "2026-12-01_build.log",
+  "build_log_sha256": "28e18805897b8a6dceeb66ce619d9c5e19c6d23d268d28299fcda45bbe4bf0b8",
+  "flash_status": "not flashed",
+  "hardware_test_status": "not tested",
+  "cloud_connection_status": "not tested; host and CA remain placeholders"
+}
