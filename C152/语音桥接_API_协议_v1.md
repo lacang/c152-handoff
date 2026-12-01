@@ -41,8 +41,12 @@ JSON 控制帧带 `type`、`session_id`、`turn_id`、`event_id` 和时间戳。
 | 设备→Bridge | `listen.mode.set` | `ptt|continuous`；continuous 只能由用户显式开启，默认 ptt |
 | Bridge→设备 | `asr.partial/final` | 增量/最终转写文本及 turn id；设备可显示 partial |
 | Bridge→设备 | `assistant.text.delta` | Hermes SSE 增量文本；首句/句界可交给 TTS |
+| Bridge→设备 | `assistant.ack` | ASR 最终文本可用后的快速、低承诺确认；带 `turn_id`，不可宣称任务已启动 |
 | Bridge→设备 | `tts.start/end` | 播放元数据、音频格式、句子序号；音频段与文本句子对应 |
 | Bridge→设备 | 二进制 TTS 帧 | 16kHz mono PCM16，40ms/帧；不得跨 turn 拼接 |
+| Bridge→设备 | `work.accepted` | 已入后台 job 队列，带 `job_id`、简短任务摘要和初始状态；须发生在慢工具调用之前 |
+| Bridge→设备 | `work.progress/completed/blocked` | 只转发真实 job 状态；可播放简短更新，报告完成摘要或阻塞 |
+| 设备→Bridge | `work.cancel` | 用户明确取消某个后台 job；普通新聊天或打断播报不取消 job |
 | Bridge→设备 | `turn.completed/error` | 完成或错误码；错误消息需有可读提示和可恢复标志 |
 
 二进制帧 header 固定 21 bytes：`kind:uint8`（1=上行 PCM，2=下行 TTS PCM）+ `turn_id:UUID16` + `seq:uint32_be`，其后是 PCM payload。每 turn 的 seq 从 0 单调递增；发现旧 turn、缺帧、越界或无效格式时拒绝/取消该 turn 并记录脱敏诊断。
@@ -66,6 +70,15 @@ IDLE → CAPTURING → ASR_FINAL → HERMES_STREAM → TTS_STREAM → IDLE
 - `companion`：使用 Hermes 陪伴策略和单独短期上下文，不创建 Issue/PR、不写项目状态、不声称后台执行任务。
 - `auto`：分类器基于部分转写/意图选择 work 或 companion；低置信或具有外部副作用的请求要先确认。用户手动切模式后保持锁定，直到明确恢复 auto。
 - 允许的表现元数据仅包含白名单 mood/scene/action ID；不能通过模型文本伪造 `hermes.status`。
+
+## 快速回应与后台 job
+
+- ASR 有最终转写后，Bridge 应尽快发一条低承诺的 `assistant.ack` / 短 TTS 确认（目标 p95 < 1 秒，实际需测量）。纯聊天直接进入回复生成，不播放固定“我去处理”模板。
+- 对确定的工作请求，先用转写生成可核对的短任务摘要；后台队列返回 `job_id` 后，发送 `work.accepted` 并播报“收到，我先查/处理 XXX”，再启动耗时 Hermes 工具调用。若无法入队，必须说“未启动”，不能说“我去做了”。
+- 后台 job 与当前语音 turn 解耦；TTS 打断只停声音。只有 `work.cancel(job_id)` 才取消任务。
+- 后台任务应将阶段状态事件转成 `work.progress`；没有真实阶段证据时只报告处理中。完成/阻塞事件回到同一个设备 account/session。设备断开时可在服务器短期保留状态事件，但不要持久化录音。
+- 用户可在后台任务运行期间继续 companion 对话；工作上下文与 companion 短期上下文隔离。工作进展播报遇到麦克风活跃或用户播放另一个回复时排队，不覆盖用户输入。
+- 若现有 Hermes 端点会同步等待工具完成，Bridge 必须使用后台 worker 承载 HTTP 流程并在工具请求前先入队/确认；若无法获取真实进度，不得编造。
 
 ## 会话、取消和错误恢复
 
