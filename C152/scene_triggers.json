@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "control_modes": ["automatic", "manual"],
+  "default_mode": "automatic",
+  "default_scene": "scene.office",
+  "default_action": "base.idle",
+  "scenes": [
+    {"id": "scene.office", "automatic": true, "manual": true},
+    {"id": "scene.relax", "automatic": true, "manual": true},
+    {"id": "scene.music", "automatic": true, "manual": true},
+    {"id": "scene.night", "automatic": true, "manual": true}
+  ],
+  "actions": [
+    {"id": "base.idle", "kind": "loop", "interruptible_by": [0, 1, 2, 3, 4, 5]},
+    {"id": "body.listen", "kind": "loop", "interruptible_by": [0, 1, 2]},
+    {"id": "body.think", "kind": "loop", "interruptible_by": [0, 1, 2]},
+    {"id": "body.speak", "kind": "loop", "interruptible_by": [0, 1, 2]},
+    {"id": "body.reading", "kind": "loop", "interruptible_by": [0, 1, 2, 3, 4]},
+    {"id": "body.work", "kind": "loop", "interruptible_by": [0, 1, 2, 3]},
+    {"id": "body.wait", "kind": "loop", "interruptible_by": [0, 1, 2, 3]},
+    {"id": "body.celebrate", "kind": "once", "interruptible_by": [0, 1, 2]},
+    {"id": "body.blocked", "kind": "loop", "interruptible_by": [0, 1, 2, 3]},
+    {"id": "body.offline", "kind": "loop", "interruptible_by": [0, 1, 2]}
+  ],
+  "automatic_scene_rules": [
+    {"when": {"event": "conversation.context", "hint": "office", "confidence_gte": 0.72}, "scene": "scene.office", "gesture": "body.reading", "debounce_ms": 4000, "cooldown_ms": 30000},
+    {"when": {"event": "conversation.context", "hint": "relax", "confidence_gte": 0.72}, "scene": "scene.relax", "gesture": "base.idle", "debounce_ms": 4000, "cooldown_ms": 30000},
+    {"when": {"event": "conversation.context", "hint": "music", "confidence_gte": 0.72}, "scene": "scene.music", "gesture": "base.idle", "debounce_ms": 4000, "cooldown_ms": 30000},
+    {"when": {"event": "clock.phase", "value": "night"}, "scene": "scene.night", "gesture": "base.idle", "debounce_ms": 0, "cooldown_ms": 30000}
+  ],
+  "automatic_action_rules": [
+    {"when": {"event": "voice.input.started"}, "action": "body.listen", "priority": 1},
+    {"when": {"event": "voice.asr.partial"}, "expression": "face.focused", "priority": 2},
+    {"when": {"event": "voice.hermes.started"}, "action": "body.think", "priority": 2},
+    {"when": {"event": "voice.tts.started"}, "action": "body.speak", "priority": 2},
+    {"when": {"event": "voice.turn.completed"}, "action": "base.idle", "expression": "face.warm", "priority": 2},
+    {"when": {"event": "hermes.task.status", "value": "running"}, "action": "body.work", "priority": 3},
+    {"when": {"event": "hermes.task.status", "value": "waiting"}, "action": "body.wait", "priority": 3},
+    {"when": {"event": "hermes.task.status", "value": "completed"}, "action": "body.celebrate", "priority": 3},
+    {"when": {"event": "hermes.task.status", "value": "blocked"}, "action": "body.blocked", "priority": 3},
+    {"when": {"event": "network.status", "value": "offline"}, "action": "body.offline", "priority": 0}
+  ],
+  "manual_controls": {
+    "select_scene": {"locks": "scene", "release_event": "manual.mode.automatic"},
+    "select_action": {"locks": "action", "release_event": "manual.mode.automatic"},
+    "automatic_mode": {"restores": "automatic_scene_and_action_arbitration"},
+    "always_listening_toggle": {"default": false, "requires_visible_mic_indicator": true}
+  },
+  "conversation_modes": {
+    "default": "automatic",
+    "available": ["automatic", "work", "companion"],
+    "manual_lock_release": "conversation.mode.automatic",
+    "work": {
+      "primary_agent": "hermes",
+      "codex_route": "hermes_github_issue_pr_async",
+      "route_cues": ["project_status", "engineering_request", "explicit_agent_task"],
+      "requires_clarification_when_ambiguous": true,
+      "may_create_task_only_from_clear_work_request": true
+    },
+    "companion": {
+      "primary_agent": "hermes_companion_policy",
+      "route_cues": ["casual_chat", "feelings", "light_interaction"],
+      "may_dispatch_codex": false,
+      "may_write_project_state": false,
+      "may_claim_background_work": false
+    },
+    "shared_voice_pipeline": true,
+    "shared_long_term_preferences_only": true,
+    "interrupt_playback_on_user_speech": true,
+    "codex_direct_voice_api_enabled": false
+  },
+  "priority": {
+    "0": "device_or_network_error",
+    "1": "user_input_privacy_or_barge_in",
+    "2": "voice_turn",
+    "3": "verified_hermes_task_status",
+    "4": "local_day_night_and_pet_routine",
+    "5": "manual_animation_selection"
+  },
+  "validation": {
+    "unknown_scene_or_action": "ignore_and_keep_current",
+    "missing_asset": "fallback_to_base_idle_and_text_status",
+    "invalid_model_hint": "ignore_hint_without_affecting_conversation",
+    "model_may_set_real_task_status": false,
+    "model_may_select_asset_path": false
+  }
+}
