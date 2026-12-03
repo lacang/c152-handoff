@@ -35,7 +35,7 @@ JSON 控制帧带 `type`、`session_id`、`turn_id`、`event_id` 和时间戳。
 |---|---|---|
 | 设备→Bridge | `turn.start` | 新 turn；`input_mode=ptt|vad`，16kHz mono PCM16；马上回 `turn.accepted` |
 | 设备→Bridge | 二进制 PCM 帧 | 40ms/帧，即 1280 bytes；连续上传，不在设备缓存整段录音；服务端按序转给 ASR |
-| 设备→Bridge | `turn.end` | PTT 松键或 VAD endpoint；关闭 ASR 输入，确认识别最终文本后调用 Hermes |
+| 设备→Bridge | `turn.end` | PTT 松键或 VAD endpoint；结束 PCM 上行并提交 ASR。新版固件可附带 `capture_hold_ms`、`mic_record_requests`、`mic_callback_blocks`、`mic_captured_samples`、`mic_callback_span_ms`，以及 `tx_send_calls`、`tx_send_total_ms`、`tx_send_max_ms`、`tx_queue_high_water`、`tx_overflow_events` 十个非负整数诊断字段；服务端限范围记录，用于区分麦克风采集跨度与设备 WebSocket 写入阻塞/队列溢出，不包含音频或转写。没有字段时旧版协议行为不变 |
 | 设备→Bridge | `turn.interrupt` | 用户抢占；立即取消当前 LLM/TTS/ASR 工作，回 `turn.cancelled` |
 | 设备→Bridge | `mode.set` | `auto|work|companion`；模式切换不重连、不混用短期上下文 |
 | 设备→Bridge | `listen.mode.set` | `ptt|continuous`；continuous 只能由用户显式开启，默认 ptt |

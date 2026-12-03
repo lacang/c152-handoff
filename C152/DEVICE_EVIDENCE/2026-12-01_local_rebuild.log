@@ -1,0 +1,257 @@
+Processing m5stack-stopwatch (platform: espressif32@6.12.0; board: esp32s3box; framework: arduino)
+--------------------------------------------------------------------------------
+Removing unused dependencies...
+Library Manager: Removing M5Unified @ 0.3.1+sha.fb20bf9
+Library Manager: Removing dependencies...
+Library Manager: Removing M5GFX @ 0.3.1
+Library Manager: M5GFX@0.3.1 has been removed!
+Library Manager: M5Unified@0.3.1+sha.fb20bf9 has been removed!
+Library Manager: Installing m5stack/M5Unified @ 0.3.1
+Downloading 0% 10% 20% 30% 40% 50% 60% 70% 80% 90% 100%
+Unpacking 0% 10% 20% 30% 40% 50% 60% 70% 80% 90% 100%
+Library Manager: M5Unified@0.3.1 has been installed!
+Library Manager: Resolving dependencies...
+Library Manager: Installing M5GFX @ >=0.3.1
+Unpacking 0% 10% 20% 30% 40% 50% 60% 70% 80% 90% 100%
+Library Manager: M5GFX@0.3.1 has been installed!
+Library Manager: Installing m5stack/M5PM1 @ 1.0.7
+Downloading 0% 10% 20% 30% 40% 50% 60% 70% 80%
+Unpacking 0% 10% 20% 30% 40% 50% 60% 70% 80% 90%
+Library Manager: M5PM1@1.0.7 has been installed!
+Library Manager: Installing m5stack/M5IOE1 @ 1.0.9
+Downloading 0% 10% 20% 30% 40% 50% 60% 70%
+Unpacking 0% 10% 20% 30% 40% 50% 60% 70% 80% 90%
+Library Manager: M5IOE1@1.0.9 has been installed!
+Library Manager: Installing links2004/WebSockets @ 2.4.1
+Downloading 0% 10% 20% 30% 40% 50% 60% 70% 80%
+Unpacking 0% 10% 20% 30% 40% 50% 60% 70% 80% 90% 100%
+Library Manager: WebSockets@2.4.1 has been installed!
+Library Manager: Installing bblanchon/ArduinoJson @ 7.3.1
+Downloading 0% 10% 20% 30% 40% 50% 60% 70% 80% 90%
+Unpacking 0% 10% 20% 30% 40% 50% 60% 70% 80% 90% 100%
+Library Manager: ArduinoJson@7.3.1 has been installed!
+Verbose mode can be enabled via `-v, --verbose` option
+CONFIGURATION: https://docs.platformio.org/page/boards/espressif32/esp32s3box.html
+PLATFORM: Espressif 32 (6.12.0) > Espressif ESP32-S3-Box
+HARDWARE: ESP32S3 240MHz, 320KB RAM, 16MB Flash
+DEBUG: Current (cmsis-dap) External (cmsis-dap, esp-bridge, esp-builtin, esp-prog, iot-bus-jtag, jlink, minimodule, olimex-arm-usb-ocd, olimex-arm-usb-ocd-h, olimex-arm-usb-tiny-h, olimex-jtag-tiny, tumpa)
+PACKAGES:
+ - framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b
+ - tool-esptoolpy @ 2.40900.250804 (4.9.0)
+ - toolchain-riscv32-esp @ 8.4.0+2021r2-patch5
+ - toolchain-xtensa-esp32s3 @ 8.4.0+2021r2-patch5
+LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf
+LDF Modes: Finder ~ chain, Compatibility ~ soft
+Found 39 compatible libraries
+Scanning dependencies...
+Dependency Graph
+|-- M5Unified @ 0.3.1
+|-- M5GFX @ 0.3.1
+|-- M5PM1 @ 1.0.7
+|-- M5IOE1 @ 1.0.9
+|-- WebSockets @ 2.4.1
+|-- ArduinoJson @ 7.3.1
+|-- Preferences @ 2.0.0
+|-- WiFi @ 2.0.0
+Building in release mode
+Converting .pio/build/m5stack-stopwatch/character_frames.bin.txt.o
+Converting .pio/build/m5stack-stopwatch/chat.png.txt.o
+Converting .pio/build/m5stack-stopwatch/access_alarm.png.txt.o
+Converting .pio/build/m5stack-stopwatch/equalizer.png.txt.o
+Converting .pio/build/m5stack-stopwatch/settings.png.txt.o
+Compiling .pio/build/m5stack-stopwatch/src/bridge_client.cpp.o
+Compiling .pio/build/m5stack-stopwatch/src/main.cpp.o
+Building .pio/build/m5stack-stopwatch/bootloader.bin
+Generating partitions .pio/build/m5stack-stopwatch/partitions.bin
+Compiling .pio/build/m5stack-stopwatch/liba4b/SPI/SPI.cpp.o
+esptool.py v4.9.0
+Creating esp32s3 image...
+Merged 1 ELF section
+Successfully created esp32s3 image.
+Compiling .pio/build/m5stack-stopwatch/lib897/Wire/Wire.cpp.o
+Archiving .pio/build/m5stack-stopwatch/liba4b/libSPI.a
+Indexing .pio/build/m5stack-stopwatch/liba4b/libSPI.a
+src/bridge_client.cpp: In member function 'bool C152BridgeClient::startTurn(const char*, const char*)':
+src/bridge_client.cpp:308:3: warning: 'template<unsigned int N> class ArduinoJson::V731PB22::StaticJsonDocument' is deprecated: use JsonDocument instead [-Wdeprecated-declarations]
+   StaticJsonDocument<256> message;
+   ^~~~~~~~~~~~~~~~~~
+In file included from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.hpp:56,
+                 from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.h:9,
+                 from src/bridge_client.cpp:3:
+.pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson/compatibility.hpp:63:58: note: declared here
+ class ARDUINOJSON_DEPRECATED("use JsonDocument instead") StaticJsonDocument
+                                                          ^~~~~~~~~~~~~~~~~~
+src/bridge_client.cpp: In member function 'void C152BridgeClient::setMode(const char*)':
+src/bridge_client.cpp:329:5: warning: 'template<unsigned int N> class ArduinoJson::V731PB22::StaticJsonDocument' is deprecated: use JsonDocument instead [-Wdeprecated-declarations]
+     StaticJsonDocument<192> message;
+     ^~~~~~~~~~~~~~~~~~
+In file included from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.hpp:56,
+                 from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.h:9,
+                 from src/bridge_client.cpp:3:
+.pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson/compatibility.hpp:63:58: note: declared here
+ class ARDUINOJSON_DEPRECATED("use JsonDocument instead") StaticJsonDocument
+                                                          ^~~~~~~~~~~~~~~~~~
+src/bridge_client.cpp: In member function 'void C152BridgeClient::cycleChatModel()':
+src/bridge_client.cpp:354:5: warning: 'template<unsigned int N> class ArduinoJson::V731PB22::StaticJsonDocument' is deprecated: use JsonDocument instead [-Wdeprecated-declarations]
+     StaticJsonDocument<256> message;
+     ^~~~~~~~~~~~~~~~~~
+In file included from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.hpp:56,
+                 from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.h:9,
+                 from src/bridge_client.cpp:3:
+.pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson/compatibility.hpp:63:58: note: declared here
+ class ARDUINOJSON_DEPRECATED("use JsonDocument instead") StaticJsonDocument
+                                                          ^~~~~~~~~~~~~~~~~~
+src/bridge_client.cpp: In member function 'void C152BridgeClient::sendControl(const char*)':
+src/bridge_client.cpp:439:3: warning: 'template<unsigned int N> class ArduinoJson::V731PB22::StaticJsonDocument' is deprecated: use JsonDocument instead [-Wdeprecated-declarations]
+   StaticJsonDocument<192> message;
+   ^~~~~~~~~~~~~~~~~~
+In file included from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.hpp:56,
+                 from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.h:9,
+                 from src/bridge_client.cpp:3:
+.pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson/compatibility.hpp:63:58: note: declared here
+ class ARDUINOJSON_DEPRECATED("use JsonDocument instead") StaticJsonDocument
+                                                          ^~~~~~~~~~~~~~~~~~
+src/bridge_client.cpp: In member function 'void C152BridgeClient::onEvent(uint8_t, uint8_t*, size_t)':
+src/bridge_client.cpp:454:5: warning: 'template<unsigned int N> class ArduinoJson::V731PB22::StaticJsonDocument' is deprecated: use JsonDocument instead [-Wdeprecated-declarations]
+     StaticJsonDocument<256> hello;
+     ^~~~~~~~~~~~~~~~~~
+In file included from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.hpp:56,
+                 from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.h:9,
+                 from src/bridge_client.cpp:3:
+.pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson/compatibility.hpp:63:58: note: declared here
+ class ARDUINOJSON_DEPRECATED("use JsonDocument instead") StaticJsonDocument
+                                                          ^~~~~~~~~~~~~~~~~~
+src/bridge_client.cpp: In member function 'void C152BridgeClient::processControl(const uint8_t*, size_t)':
+src/bridge_client.cpp:506:3: warning: 'template<unsigned int N> class ArduinoJson::V731PB22::StaticJsonDocument' is deprecated: use JsonDocument instead [-Wdeprecated-declarations]
+   StaticJsonDocument<768> message;
+   ^~~~~~~~~~~~~~~~~~
+In file included from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.hpp:56,
+                 from .pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson.h:9,
+                 from src/bridge_client.cpp:3:
+.pio/libdeps/m5stack-stopwatch/ArduinoJson/src/ArduinoJson/compatibility.hpp:63:58: note: declared here
+ class ARDUINOJSON_DEPRECATED("use JsonDocument instead") StaticJsonDocument
+                                                          ^~~~~~~~~~~~~~~~~~
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/M5GFX.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib897/libWire.a
+Indexing .pio/build/m5stack-stopwatch/lib897/libWire.a
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/Fonts/IPA/lgfx_font_japan.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/Fonts/efont/lgfx_efont_cn.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/Fonts/efont/lgfx_efont_ja.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/Fonts/efont/lgfx_efont_kr.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/Fonts/efont/lgfx_efont_tw.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/utility/lgfx_miniz.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/utility/lgfx_pngle.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/utility/lgfx_qoi.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/utility/lgfx_qrcode.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/utility/lgfx_tjpgd.c.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/LGFXBase.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/lgfx_fonts.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/lgfx_v1.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/lgfx_v1_panel.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/lgfx_v1_platforms.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/lgfx_v1_touch.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6bb/M5GFX/lgfx/v1/panel/Panel_M5HDMI.cpp.o
+Compiling .pio/build/m5stack-stopwatch/libbe0/M5Unified/M5Unified.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib8d0/M5PM1/M5PM1.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib6c3/M5IOE1/M5IOE1.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib8d0/libM5PM1.a
+Indexing .pio/build/m5stack-stopwatch/lib8d0/libM5PM1.a
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFi.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib6bb/libM5GFX.a
+Indexing .pio/build/m5stack-stopwatch/lib6bb/libM5GFX.a
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiAP.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiClient.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiGeneric.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib6c3/libM5IOE1.a
+Indexing .pio/build/m5stack-stopwatch/lib6c3/libM5IOE1.a
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiMulti.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiSTA.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiScan.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiServer.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib3b8/WiFi/WiFiUdp.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib7c1/Ethernet/ETH.cpp.o
+Compiling .pio/build/m5stack-stopwatch/libdbc/WiFiClientSecure/WiFiClientSecure.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib3b8/libWiFi.a
+Indexing .pio/build/m5stack-stopwatch/lib3b8/libWiFi.a
+Compiling .pio/build/m5stack-stopwatch/libdbc/WiFiClientSecure/esp_crt_bundle.c.o
+Compiling .pio/build/m5stack-stopwatch/libdbc/WiFiClientSecure/ssl_client.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib7c1/libEthernet.a
+Indexing .pio/build/m5stack-stopwatch/lib7c1/libEthernet.a
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/SocketIOclient.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/WebSockets.cpp.o
+Archiving .pio/build/m5stack-stopwatch/libdbc/libWiFiClientSecure.a
+Indexing .pio/build/m5stack-stopwatch/libdbc/libWiFiClientSecure.a
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/WebSocketsClient.cpp.o
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/WebSocketsServer.cpp.o
+Archiving .pio/build/m5stack-stopwatch/libbe0/libM5Unified.a
+Indexing .pio/build/m5stack-stopwatch/libbe0/libM5Unified.a
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/libb64/cdecode.c.o
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/libb64/cencode.c.o
+Compiling .pio/build/m5stack-stopwatch/lib777/WebSockets/libsha1/libsha1.c.o
+Compiling .pio/build/m5stack-stopwatch/lib607/Preferences/Preferences.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/Esp.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/FirmwareMSC.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib777/libWebSockets.a
+Indexing .pio/build/m5stack-stopwatch/lib777/libWebSockets.a
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/FunctionalInterrupt.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/HWCDC.cpp.o
+Archiving .pio/build/m5stack-stopwatch/lib607/libPreferences.a
+Indexing .pio/build/m5stack-stopwatch/lib607/libPreferences.a
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/HardwareSerial.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/IPAddress.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/IPv6Address.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/MD5Builder.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/Print.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/Stream.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/StreamString.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/Tone.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/USB.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/USBCDC.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/USBMSC.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/WMath.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/WString.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/base64.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/cbuf.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-adc.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-bt.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-cpu.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-dac.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-gpio.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-i2c-slave.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-i2c.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-ledc.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-matrix.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-misc.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-psram.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-rgb-led.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-rmt.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-sigmadelta.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-spi.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-time.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-timer.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-tinyusb.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-touch.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/esp32-hal-uart.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/firmware_msc_fat.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/libb64/cdecode.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/libb64/cencode.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/main.cpp.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/stdlib_noniso.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/wiring_pulse.c.o
+Compiling .pio/build/m5stack-stopwatch/FrameworkArduino/wiring_shift.c.o
+Archiving .pio/build/m5stack-stopwatch/libFrameworkArduino.a
+Indexing .pio/build/m5stack-stopwatch/libFrameworkArduino.a
+Linking .pio/build/m5stack-stopwatch/firmware.elf
+Retrieving maximum program size .pio/build/m5stack-stopwatch/firmware.elf
+Checking size .pio/build/m5stack-stopwatch/firmware.elf
+Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
+RAM:   [===       ]  29.1% (used 95348 bytes from 327680 bytes)
+Flash: [=======   ]  67.5% (used 4420773 bytes from 6553600 bytes)
+Building .pio/build/m5stack-stopwatch/firmware.bin with action:
+  "$PYTHONEXE" "$OBJCOPY" --chip esp32s3 elf2image --flash_mode ${__get_board_flash_mode(__env__)} --flash_freq ${__get_board_f_image(__env__)} --flash_size 16MB --elf-sha256-offset 0xb0 -o $TARGET $SOURCES
+Building .pio/build/m5stack-stopwatch/firmware.bin
+esptool.py v4.9.0
+Creating esp32s3 image...
+Merged 2 ELF sections
+Successfully created esp32s3 image.
+========================= [SUCCESS] Took 50.80 seconds =========================

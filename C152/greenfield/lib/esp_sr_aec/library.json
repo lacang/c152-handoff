@@ -1,0 +1,7 @@
+{
+  "name": "esp_sr_aec_esp32s3",
+  "version": "2.6.2",
+  "build": {
+    "includeDir": "include"
+  }
+}

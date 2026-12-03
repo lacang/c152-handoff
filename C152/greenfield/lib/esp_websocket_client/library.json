@@ -1,0 +1,7 @@
+{
+  "name": "esp_websocket_client",
+  "version": "1.8.0",
+  "build": {
+    "includeDir": "include"
+  }
+}
