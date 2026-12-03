@@ -26,7 +26,7 @@ class FakeDoubao:
         self.spoken = False
 
     async def connect(self): pass
-    async def start(self, mode): pass
+    async def start(self, mode, instructions=None): pass
     async def send(self, kind, **f):
         if kind == "input_audio_buffer.commit":
             pass
@@ -51,6 +51,10 @@ class FakeChat:
 
 
 class ObsSmoke(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # classic ASR->brain->TTS pipeline for companion (e2e is covered in test_companion_e2e.py)
+        os.environ["C152_COMPANION_E2E"] = "0"
+
     async def test_round(self):
         records = []
 
