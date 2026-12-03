@@ -92,10 +92,8 @@ class DoubaoDuplex:
             raise DoubaoRealtimeError("socket_not_open", self.log_id, self.phase)
         try:
             if timeout is None:
-                # A continuous Seeduplex session may legitimately remain idle
-                # while its microphone is open. The WebSocket ping/pong above
-                # detects a dead transport; an application receive timeout
-                # would incorrectly tear down an otherwise healthy session.
+                # Continuous Seeduplex can remain idle while the device mic is open.
+                # WebSocket ping/pong detects dead transports without expiring idle sessions.
                 raw = await self.ws.recv()
             else:
                 raw = await asyncio.wait_for(self.ws.recv(), timeout=timeout)
@@ -126,10 +124,10 @@ class DoubaoDuplex:
             )
         return event
 
-    async def receive(self, *, continuous: bool = False) -> dict[str, Any]:
+    async def receive(self) -> dict[str, Any]:
         if self.pending_events:
             return self.pending_events.popleft()
-        return await self._receive_wire(timeout=None if continuous else self.timeout)
+        return await self._receive_wire()
 
     async def start(self, mode: str) -> None:
         self.phase = "session_create"

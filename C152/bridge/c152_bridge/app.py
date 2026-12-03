@@ -18,6 +18,7 @@ import uuid
 from array import array
 from dataclasses import dataclass, field
 
+import aiohttp
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.datastructures import Headers
 from websockets.http11 import Request, Response
@@ -31,11 +32,18 @@ from .providers import (
     ProviderRequestError,
 )
 from .doubao_voice import DoubaoDuplex, DoubaoRealtimeError
+from . import obs
 
 LOG = logging.getLogger("c152_bridge")
 DIAGNOSTIC_EVENTS = frozenset({
     "session.ready", "turn.accepted", "asr.final", "tts.start", "tts.end",
     "turn.completed", "turn.cancelled", "turn.error", "error",
+})
+OBS_DOWN_EVENTS = frozenset({
+    "session.ready", "turn.accepted", "asr.final", "assistant.text.delta", "assistant.ack",
+    "tts.start", "tts.end", "tts.cancelled", "turn.completed", "turn.cancelled", "turn.error",
+    "error", "listen.accepted", "listen.ready", "listen.stopped", "listen.error",
+    "listen.mode.updated", "mode.updated",
 })
 RATE = 16_000
 FRAME_MS = 40
@@ -43,9 +51,7 @@ SAMPLES = RATE * FRAME_MS // 1000
 PCM_BYTES = SAMPLES * 2
 HEADER = 21
 MAX_TEXT = 32_768
-# A 16-frame device packet is a 640 ms burst. Keep several packets of bounded
-# headroom and let asyncio apply TCP back-pressure instead of dropping a whole
-# conversational turn when the provider's real-time pacing briefly lags.
+# Buffer short realtime scheduling/network bursts without cancelling the entire turn.
 QUEUE_FRAMES = 64
 UPLOAD_DRAIN_TIMEOUT_SECONDS = 5.0
 MAX_INPUT_BATCH_FRAMES = 16
@@ -60,12 +66,98 @@ CHAT_COMMANDS = {
 }
 
 
+# Modes are published to devices only after a cost-free readiness check:
+# OpenAI-compatible brains must answer GET {BASE_URL}/models with the configured
+# model listed; the Feiyu brain must answer its local GET /health. No chat,
+# completion or voice-generation probe is ever issued here.
+VERIFIED_MODES: dict[str, bool] = {}
+MODE_STATUS: dict[str, str] = {}
+
+
+async def _verify_models(prefix: str) -> tuple[bool, str]:
+    base = os.environ.get(f"{prefix}_BASE_URL", "").rstrip("/")
+    key = os.environ.get(f"{prefix}_API_KEY", "")
+    model = os.environ.get(f"{prefix}_MODEL", "hermes-agent")
+    if not (base and key and model):
+        return False, "unconfigured"
+    try:
+        timeout = aiohttp.ClientTimeout(total=10, connect=5)
+        async with aiohttp.ClientSession(timeout=timeout) as client:
+            async with client.get(
+                f"{base}/models",
+                headers={"Authorization": f"Bearer {key}"},
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    return False, f"http_{response.status}"
+                try:
+                    payload = await response.json(content_type=None)
+                except (ValueError, aiohttp.ContentTypeError):
+                    return False, "invalid_json"
+                models = payload.get("data") if isinstance(payload, dict) else None
+                ids = [item.get("id") for item in models if isinstance(item, dict)] if isinstance(models, list) else []
+                if model not in ids:
+                    return False, "model_not_listed"
+                return True, "ok"
+    except Exception:
+        return False, "transport_error"
+
+
+async def _verify_feiyu_health() -> tuple[bool, str]:
+    url = os.environ.get("FEIYU_GATEWAY_URL", "").rstrip("/")
+    if not url:
+        command = os.environ.get("FEIYU_HEADLESS_COMMAND", "/opt/data/scripts/dsh_bridge.sh")
+        ok = os.path.isfile(command) and (command.lower().endswith(".sh") or os.access(command, os.X_OK))
+        return ok, "ok" if ok else "unconfigured"
+    health = url[:-4] + "/health" if url.endswith("/ask") else url.rsplit("/", 1)[0] + "/health"
+    try:
+        timeout = aiohttp.ClientTimeout(total=10, connect=5)
+        async with aiohttp.ClientSession(timeout=timeout) as client:
+            async with client.get(health, allow_redirects=False) as response:
+                if response.status != 200:
+                    return False, f"http_{response.status}"
+                try:
+                    payload = await response.json(content_type=None)
+                except (ValueError, aiohttp.ContentTypeError):
+                    return False, "invalid_json"
+                ok = isinstance(payload, dict) and payload.get("ok") is True
+                return ok, "ok" if ok else "health_not_ok"
+    except Exception:
+        return False, "transport_error"
+
+
+async def verify_modes() -> None:
+    """Populate VERIFIED_MODES/MODE_STATUS with free readiness checks."""
+    checks = [
+        ("feiyu", _verify_feiyu_health),
+        ("hermes", lambda: _verify_models("HERMES")),
+        ("companion", lambda: _verify_models("HUNYUAN")),
+    ]
+    for mode, check in checks:
+        ok, detail = await check()
+        VERIFIED_MODES[mode] = ok
+        MODE_STATUS[mode] = detail
+        LOG.info("provider_ready mode=%s ok=%s detail=%s", mode, ok, detail)
+
 class TurnProtocolError(RuntimeError):
-    """A safe, fixed diagnostic code for Bridge-side Realtime protocol failures."""
+    """Fixed safe diagnostic for Bridge-side protocol failures."""
 
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+def _function_calls(event: dict) -> list[dict]:
+    """Normalize the documented Seeduplex items[] and compatible flat shapes."""
+    calls = event.get("items")
+    if isinstance(calls, list):
+        if not calls or not all(isinstance(item, dict) for item in calls):
+            raise TurnProtocolError("tool_call_invalid")
+        return calls
+    item = event.get("item")
+    if isinstance(item, dict):
+        return [item]
+    return [event]
 
 
 def _tokens() -> dict[str, str]:
@@ -234,8 +326,6 @@ class Turn:
     provider_audio_first_sent_at: float = 0.0
     provider_audio_last_sent_at: float = 0.0
     provider_audio_chunk_count: int = 0
-    tts_audio_frame_count: int = 0
-    tts_audio_byte_count: int = 0
     provider_commit_at: float = 0.0
     tts_sequence: int = 0
     final_text: str = ""
@@ -269,9 +359,10 @@ class BridgeSession:
         self.histories = histories if histories is not None else {}
         self.closed = False
         self.send_lock = asyncio.Lock()
+        self.rounds = obs.Rounds(self.session_id)
+        self.opened_at = time.monotonic()
 
     def conversation_id_for(self, mode: str) -> str:
-        """Return the stable, device-scoped conversation ID for one workbench."""
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"c152:{self.device_id}:{mode}"))
 
     async def send_json(self, kind: str, turn_id: str = "", **extra) -> None:
@@ -285,11 +376,115 @@ class BridgeSession:
         data = _control(kind, self.session_id, self.event_id, turn_id, **extra)
         async with self.send_lock:
             await self.ws.send(data)
+        self._obs_down(kind, turn_id, extra)
         if kind in DIAGNOSTIC_EVENTS:
             LOG.info(
                 "device_event name=%s session=%s turn=%r code=%r",
                 kind, self.session_id, turn_id, extra.get("code", extra.get("reason", "")),
             )
+
+    def _obs_down(self, kind: str, turn_id: str, extra: dict) -> None:
+        """Logging only: one structured line per device-bound control event."""
+        try:
+            stream = self.listen_stream
+            stm = extra.get("stream_id") or (stream.stream_id if stream is not None else None)
+            code = extra.get("code") or extra.get("reason")
+            if turn_id:
+                self.rounds.on_event(kind, turn_id, str(code) if code else "", stm)
+            if kind in OBS_DOWN_EVENTS:
+                text = extra.get("text")
+                obs.ev(
+                    "down", sid=self.session_id, stm=stm, rid=turn_id or None, type=kind,
+                    code=code, mode=extra.get("mode"),
+                    chars=len(text) if isinstance(text, str) else None,
+                    provider_code=extra.get("provider_code"),
+                )
+        except Exception:
+            pass
+
+    def _obs_up(self, kind, message: dict) -> None:
+        """Logging only: one structured line per device-originated control event."""
+        try:
+            if kind in ("session.start", "device.log", "device.playback"):
+                return
+            ints = {k: message.get(k) for k in ("capture_hold_ms", "mic_captured_samples",
+                    "tx_queue_high_water", "tx_overflow_events") if type(message.get(k)) is int}
+            obs.ev(
+                "up", sid=self.session_id, stm=message.get("stream_id"),
+                rid=message.get("turn_id") or None, type=kind, mode=message.get("mode"),
+                input_mode=message.get("input_mode"), reason=message.get("reason"),
+                dev_ts=message.get("timestamp_ms") if type(message.get("timestamp_ms")) is int else None,
+                **ints,
+            )
+        except Exception:
+            pass
+
+    def _obs_session_start(self, message: dict) -> None:
+        try:
+            obs.ev(
+                "session_start", sid=self.session_id, dev=message.get("device_id"),
+                proto=message.get("protocol"), fw=message.get("fw"), boot=message.get("boot_id"),
+                reset=message.get("reset_reason"), rssi=message.get("wifi_rssi"),
+                heap=message.get("free_heap"), up_ms=message.get("timestamp_ms"),
+                reconnects=message.get("reconnects"),
+            )
+        except Exception:
+            pass
+
+    def _obs_device_log(self, message: dict) -> None:
+        """Receive the device's own event log (ring buffer flush) and write it
+        on the server timeline. Content is sanitised; counts are bounded."""
+        try:
+            events = message.get("events")
+            if not isinstance(events, list):
+                return
+            boot = message.get("boot_id")
+            dev_now = message.get("timestamp_ms")
+            received = time.time()
+            if type(message.get("dropped")) is int and message["dropped"] > 0:
+                obs.ev("dev_dropped", sid=self.session_id, boot=boot, n=min(message["dropped"], 1_000_000))
+            for item in events[:16]:
+                if not isinstance(item, dict):
+                    continue
+                t, seq, line = item.get("t"), item.get("n"), item.get("m")
+                dts = None
+                if type(t) is int and type(dev_now) is int and 0 <= dev_now - t < 86_400_000:
+                    dts = obs.now_iso(received - (dev_now - t) / 1000.0)
+                obs.ev(
+                    "dev", sid=self.session_id, boot=boot,
+                    n=seq if type(seq) is int else None, up_ms=t if type(t) is int else None,
+                    dts=dts, replay=1 if message.get("replay") else None,
+                    msg=obs.device_line(line),
+                )
+        except Exception:
+            pass
+
+    def _obs_uplink(self, stream: "ListenStream", frames: int) -> None:
+        """Logging only: uplink pacing, to see stalls (the 2.9 s audio over 11.6 s case)."""
+        try:
+            now = time.monotonic()
+            last = getattr(stream, "_o_last", None)
+            if last is None:
+                stream._o_first = stream._o_report = now
+                stream._o_maxgap = 0.0
+                obs.ev("uplink_first", sid=self.session_id, stm=stream.stream_id, frames=frames)
+            else:
+                gap = now - last
+                stream._o_maxgap = max(stream._o_maxgap, gap)
+                if gap >= 1.0:
+                    obs.ev("uplink_stall", sid=self.session_id, stm=stream.stream_id,
+                           gap_ms=gap * 1000, frames=stream.sequence)
+            stream._o_last = now
+            if now - stream._o_report >= 5.0:
+                span = now - stream._o_first
+                obs.ev("uplink", sid=self.session_id, stm=stream.stream_id,
+                       frames=stream.sequence, audio_ms=stream.sequence * FRAME_MS,
+                       wall_ms=span * 1000, max_gap_ms=stream._o_maxgap * 1000,
+                       qsize=stream.audio.qsize())
+                stream._o_report = now
+                stream._o_maxgap = 0.0
+        except Exception:
+            pass
 
     async def cancel_turn(self, reason: str, acknowledge: bool = True) -> None:
         current = self.turn
@@ -327,22 +522,22 @@ class BridgeSession:
                 return
             try:
                 client_event_id = int(message["event_id"])
-            except (KeyError, TypeError, ValueError, OverflowError):
+            except (KeyError, TypeError, ValueError):
                 await self.send_json("error", code="event_id_missing", recoverable=True)
                 return
             if client_event_id <= self.last_client_event_id:
                 # Repeated event IDs are idempotent; stale events are ignored.
                 return
             self.last_client_event_id = client_event_id
+        self._obs_up(kind, message)
         if kind == "session.start":
+            self._obs_session_start(message)
             if message.get("protocol") != 1:
                 await self.send_json("error", code="protocol_unsupported", recoverable=False)
                 await self.ws.close(code=1002, reason="protocol unsupported")
                 return
-            audio = message.get("audio")
-            if not isinstance(audio, dict) or (
-                audio.get("codec"), audio.get("sample_rate"), audio.get("channels"), audio.get("frame_ms")
-            ) != (
+            audio = message.get("audio") or {}
+            if (audio.get("codec"), audio.get("sample_rate"), audio.get("channels"), audio.get("frame_ms")) != (
                 "pcm_s16le", RATE, 1, FRAME_MS
             ):
                 await self.send_json("error", code="audio_format_unsupported", recoverable=False)
@@ -358,20 +553,17 @@ class BridgeSession:
             )
         elif kind == "mode.set":
             mode = message.get("mode")
-            if not isinstance(mode, str) or mode not in self.chats:
+            if mode not in self.chats:
                 await self.send_json("error", code="mode_invalid", recoverable=True)
                 return
             self.mode = mode
-            # The device can switch brains while its microphone remains open.
-            # Route the still-uncommitted utterance to the newly selected brain.
-            # Once turn.end has arrived, the original routing is immutable.
+            # Apply a brain change to an utterance that is still being recorded.
+            # Once turn.end or final ASR has arrived, keep routing immutable.
             active_turn = self.turn
             if active_turn is not None and not active_turn.audio_ended and not active_turn.final_text:
                 active_turn.mode = mode
                 active_turn.conversation_id = self.conversation_id_for(mode)
-            await self.send_json(
-                "mode.updated", mode=mode, conversation_id=self.conversation_id_for(mode)
-            )
+            await self.send_json("mode.updated", mode=mode, conversation_id=self.conversation_id_for(mode))
         elif kind == "chat.history.clear":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -387,25 +579,20 @@ class BridgeSession:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
             else:
                 self.mode = model
-                await self.send_json(
-                    "mode.updated", mode=model, conversation_id=self.conversation_id_for(model)
-                )
+                await self.send_json("mode.updated", mode=model, conversation_id=self.conversation_id_for(model))
         elif kind == "turn.start":
-            if self.turn is not None or self.listen_stream is not None:
+            if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
                 return
             turn_id = message.get("turn_id", "")
-            if not isinstance(turn_id, str):
-                await self.send_json("error", code="turn_id_invalid", recoverable=True)
-                return
             try:
                 uuid.UUID(turn_id)
-            except ValueError:
+            except (ValueError, TypeError):
                 await self.send_json("error", code="turn_id_invalid", recoverable=True)
                 return
             input_mode = message.get("input_mode", "ptt")
             mode = message.get("mode", self.mode)
-            if input_mode not in ("ptt", "long") or not isinstance(mode, str) or mode not in self.chats:
+            if input_mode not in ("ptt", "long") or mode not in self.chats:
                 await self.send_json("error", code="turn_options_invalid", recoverable=True)
                 return
             request_id = message.get("request_id", turn_id)
@@ -442,16 +629,14 @@ class BridgeSession:
                     "tx_queue_high_water": 32,
                     "tx_overflow_events": 100,
                 }
-                capture = {}
-                for field_name, maximum in capture_limits.items():
-                    value = message.get(field_name)
-                    if type(value) is int and 0 <= value <= maximum:
-                        capture[field_name] = value
+                capture = {
+                    name: value for name, maximum in capture_limits.items()
+                    if type(value := message.get(name)) is int and 0 <= value <= maximum
+                }
                 if capture:
                     LOG.info(
                         "device_capture turn=%r hold_ms=%d record_requests=%d callback_blocks=%d samples=%d callback_span_ms=%d tx_calls=%d tx_total_ms=%d tx_max_ms=%d tx_queue_high_water=%d tx_overflows=%d",
-                        turn.turn_id,
-                        capture.get("capture_hold_ms", 0),
+                        turn.turn_id, capture.get("capture_hold_ms", 0),
                         capture.get("mic_record_requests", 0),
                         capture.get("mic_callback_blocks", 0),
                         capture.get("mic_captured_samples", 0),
@@ -462,7 +647,6 @@ class BridgeSession:
                         capture.get("tx_queue_high_water", 0),
                         capture.get("tx_overflow_events", 0),
                     )
-                # Reserve one queue slot for the end marker even at the PCM limit.
                 turn.audio_ended = True
                 LOG.info(
                     "device_audio turn=%r frames=%d packets=%d pcm_ms=%d peak=%d rms_dbfs=%.1f uplink_ms=%.0f",
@@ -478,8 +662,7 @@ class BridgeSession:
                     await self.send_json("turn.error", turn.turn_id, code="audio_empty", recoverable=True)
                     await self.cancel_turn("audio_empty", acknowledge=False)
                     return
-                # One queue slot is reserved for this marker, so this cannot
-                # fail even when the PCM queue is full.
+                # Queue capacity reserves one slot for the end marker.
                 await turn.audio.put(None)
         elif kind == "turn.interrupt":
             turn = self.turn
@@ -491,7 +674,6 @@ class BridgeSession:
                     "uplink_queue_overflow", "downlink_protocol_error", "unspecified",
                 }
                 reason = raw_reason if isinstance(raw_reason, str) and raw_reason in allowed_reasons else "unclassified"
-                fields = {}
                 limits = {
                     "tx_send_calls": 2_000,
                     "tx_send_total_ms": 120_000,
@@ -504,49 +686,43 @@ class BridgeSession:
                     "rx_drop_events": 10_000,
                     "rx_protocol_errors": 10_000,
                 }
-                for name, maximum in limits.items():
-                    value = message.get(name)
-                    if type(value) is int and 0 <= value <= maximum:
-                        fields[name] = value
-                if fields:
-                    LOG.info(
-                        "device_interrupt turn=%r reason=%s tx_calls=%d tx_total_ms=%d tx_max_ms=%d tx_queue_high_water=%d tx_overflows=%d tx_sequence=%d tx_frames_pending=%d rx_queue_high_water=%d rx_drops=%d rx_protocol_errors=%d",
-                        turn.turn_id,
-                        reason,
-                        fields.get("tx_send_calls", 0),
-                        fields.get("tx_send_total_ms", 0),
-                        fields.get("tx_send_max_ms", 0),
-                        fields.get("tx_queue_high_water", 0),
-                        fields.get("tx_overflow_events", 0),
-                        fields.get("tx_sequence", 0),
-                        fields.get("tx_frames_pending", 0),
-                        fields.get("rx_queue_high_water", 0),
-                        fields.get("rx_drop_events", 0),
-                        fields.get("rx_protocol_errors", 0),
-                    )
+                fields = {
+                    name: value for name, maximum in limits.items()
+                    if type(value := message.get(name)) is int and 0 <= value <= maximum
+                }
+                LOG.info(
+                    "device_interrupt turn=%r reason=%s tx_calls=%d tx_total_ms=%d tx_max_ms=%d tx_queue_high_water=%d tx_overflows=%d tx_sequence=%d tx_frames_pending=%d rx_queue_high_water=%d rx_drops=%d rx_protocol_errors=%d",
+                    turn.turn_id, reason, fields.get("tx_send_calls", 0),
+                    fields.get("tx_send_total_ms", 0),
+                    fields.get("tx_send_max_ms", 0),
+                    fields.get("tx_queue_high_water", 0),
+                    fields.get("tx_overflow_events", 0),
+                    fields.get("tx_sequence", 0),
+                    fields.get("tx_frames_pending", 0),
+                    fields.get("rx_queue_high_water", 0),
+                    fields.get("rx_drop_events", 0),
+                    fields.get("rx_protocol_errors", 0),
+                )
                 await self.cancel_turn("user_interrupt")
         elif kind == "device.playback":
             status = message.get("status")
             if status not in {"speaker_started", "speaker_begin_failed", "speaker_drained"}:
                 return
-            fields = {}
-            for name, maximum in {
-                "rx_queue_high_water": 32,
-                "rx_drop_events": 10_000,
-                "rx_protocol_errors": 10_000,
-            }.items():
-                value = message.get(name)
-                if type(value) is int and 0 <= value <= maximum:
-                    fields[name] = value
+            limits = {"rx_queue_high_water": 32, "rx_drop_events": 10_000, "rx_protocol_errors": 10_000}
+            fields = {
+                name: value for name, maximum in limits.items()
+                if type(value := message.get(name)) is int and 0 <= value <= maximum
+            }
             turn_id = message.get("turn_id", "")
             if not isinstance(turn_id, str):
                 turn_id = ""
+            obs.ev("playback", sid=self.session_id, rid=turn_id[:64] or None, status=status,
+                   rx_q_hw=fields.get("rx_queue_high_water"), rx_drops=fields.get("rx_drop_events"),
+                   rx_proto_err=fields.get("rx_protocol_errors"))
             LOG.info(
                 "device_playback turn=%r status=%s rx_queue_high_water=%d rx_drops=%d rx_protocol_errors=%d",
-                turn_id[:64], status,
-                fields.get("rx_queue_high_water", 0),
-                fields.get("rx_drop_events", 0),
-                fields.get("rx_protocol_errors", 0),
+                turn_id[:64], status, fields.get("rx_queue_high_water", 0),
+                fields.get("rx_drop_events", 0), fields.get("rx_protocol_errors", 0),
             )
         elif kind == "listen.mode.set":
             mode = message.get("mode")
@@ -564,15 +740,11 @@ class BridgeSession:
                     return
                 active_stream = self.listen_stream
                 if active_stream is not None and active_stream.stream_id == stream_id:
-                    # Retransmission after a lost acknowledgement is
-                    # idempotent; never create a second provider session.
+                    # An acknowledgement may have been lost; retry is idempotent.
                     await self.send_json("listen.accepted", stream_id=stream_id, duplicate=True)
                     return
                 if active_stream is not None:
-                    # A new stream id means the device has already moved on.
-                    # Cancel and fully reap the old listener before assigning
-                    # the new one, otherwise its finally block can race and
-                    # clear the replacement stream.
+                    # Reap stale listener before assigning a replacement stream.
                     active_stream.cancelled.set()
                     if active_stream.task is not None and not active_stream.task.done():
                         active_stream.task.cancel()
@@ -591,6 +763,8 @@ class BridgeSession:
                 )
             else:
                 await self.send_json("error", code="listen_mode_invalid", recoverable=True)
+        elif kind == "device.log":
+            self._obs_device_log(message)
         elif kind == "listen.stop":
             stream = self.listen_stream
             if stream is not None and message.get("stream_id") == stream.stream_id and not stream.ended:
@@ -623,8 +797,8 @@ class BridgeSession:
                 stream.ended = True
                 await stream.audio.put(None)
                 return
-            frame_count = audio_bytes // PCM_BYTES
             stream.sequence += frame_count
+            self._obs_uplink(stream, frame_count)
             for index in range(frame_count):
                 start = HEADER + index * PCM_BYTES
                 await stream.audio.put(payload[start : start + PCM_BYTES])
@@ -645,28 +819,22 @@ class BridgeSession:
             return
         turn.audio_packet_count += 1
         for index in range(frame_count):
-            if turn.cancelled.is_set():
-                return
             start = HEADER + index * PCM_BYTES
             frame = payload[start : start + PCM_BYTES]
             turn.audio_sequence += 1
-            turn.audio_frame_count += 1
+            await turn.audio.put(frame)
             samples = array("h")
             samples.frombytes(frame)
             if struct.pack("=H", 1) != struct.pack("<H", 1):
                 samples.byteswap()
-            frame_peak = max((abs(sample) for sample in samples), default=0)
-            turn.audio_peak = max(turn.audio_peak, frame_peak)
+            turn.audio_frame_count += 1
+            turn.audio_peak = max(turn.audio_peak, max((abs(sample) for sample in samples), default=0))
             turn.audio_sum_squares += sum(sample * sample for sample in samples)
             turn.audio_sample_count += len(samples)
             received_at = time.monotonic()
             if turn.audio_first_received_at == 0.0:
                 turn.audio_first_received_at = received_at
             turn.audio_last_received_at = received_at
-            # Do not turn a short scheduler/network burst into a dropped call.
-            # The provider uploader consumes concurrently; awaiting this
-            # bounded queue propagates pressure to the WebSocket reader.
-            await turn.audio.put(frame)
 
     async def run_turn(self, turn: Turn) -> None:
         voice = DoubaoDuplex()
@@ -676,7 +844,6 @@ class BridgeSession:
         response_text = ""
         brain_text = ""
         transcript_parts: list[str] = []
-        drain_deadline = 0.0
         brain_routed = False
         provider_response_cancelled = False
 
@@ -694,11 +861,10 @@ class BridgeSession:
                 return
             if turn.input_mode != "long":
                 await self.send_json("assistant.ack", turn.turn_id, text="嗯，我听着呢。")
-            # Server VAD may finalize a sentence before the device's explicit
-            # turn.end arrives. The uploader still owns queued PCM and must
-            # send its commit/mute markers before this socket can be closed or
-            # replaced for TTS; otherwise it races into socket_not_open and
-            # the watch receives an empty reply.
+            # ASR may finalize before the device's turn.end arrives. Drain all
+            # queued PCM and the commit/mute marker before closing the provider
+            # socket; otherwise upload_audio races with close() and fails with
+            # socket_not_open, leaving the watch without reply audio.
             if upload_task is not None:
                 try:
                     await asyncio.wait_for(
@@ -706,23 +872,19 @@ class BridgeSession:
                         timeout=UPLOAD_DRAIN_TIMEOUT_SECONDS,
                     )
                 except asyncio.TimeoutError:
-                    # A final ASR event can beat the device's turn.end control
-                    # frame. Stop accepting later PCM, then flush the already
-                    # queued audio and explicit commit/mute markers. This
-                    # bounds the wait without racing voice.close() against an
-                    # active uploader.
                     LOG.warning(
                         "device_end_missing session=%s turn=%r timeout_ms=%d",
                         self.session_id, turn.turn_id,
                         int(UPLOAD_DRAIN_TIMEOUT_SECONDS * 1000),
                     )
-                    turn.audio_ended = True
-                    await turn.audio.put(None)
-                    await upload_task
+                    if not turn.audio_ended:
+                        turn.audio_ended = True
+                        await turn.audio.put(None)
+                    await asyncio.wait_for(
+                        asyncio.shield(upload_task),
+                        timeout=UPLOAD_DRAIN_TIMEOUT_SECONDS,
+                    )
                 upload_task = None
-            # No more user audio is needed once ASR finalized. Close this
-            # session before the backend call so it cannot expire or enqueue
-            # late native-response events while the brain is working.
             await voice.close()
             command = turn.final_text.rstrip("。！？.!? ").replace(" ", "").lower()
             selection = CHAT_COMMANDS.get(command)
@@ -730,10 +892,7 @@ class BridgeSession:
                 label = CHAT_LABELS[selection]
                 if selection in self.chats:
                     self.mode = selection
-                    await self.send_json(
-                        "mode.updated", mode=selection,
-                        conversation_id=self.conversation_id_for(selection),
-                    )
+                    await self.send_json("mode.updated", mode=selection, conversation_id=self.conversation_id_for(selection))
                     brain_text = f"好，切到{label}了。"
                 else:
                     brain_text = f"{label}当前未配置。"
@@ -741,22 +900,26 @@ class BridgeSession:
                 model = turn.mode
                 if model not in self.chats:
                     raise ProviderNotConfigured("selected chat brain is unavailable")
+                _brain_t0 = time.monotonic()
                 brain_text = await self.brain_answer(turn, model)
+                LOG.info("timing brain turn=%s model=%s ms=%.1f", turn.turn_id, model, (time.monotonic() - _brain_t0) * 1000)
                 if not brain_text:
                     brain_text = "我这边暂时没有拿到回复，我们再试一次好吗？"
             if turn.cancelled.is_set():
                 return
             response_text = brain_text
-            # Keep ASR and synthesis in separate Seeduplex sessions. The ASR
-            # turn may still deliver a late canceled response.done; a fresh
-            # TTS-only session prevents that stale event from ending playback.
-            await voice.close()
+            # Synthesize in a fresh Seeduplex session so late events from the
+            # canceled ASR response cannot terminate the speech stream early.
             voice = DoubaoDuplex()
+            _tts_conn_t0 = time.monotonic()
             await voice.connect()
+            LOG.info("timing tts_connect turn=%s ms=%.1f", turn.turn_id, (time.monotonic() - _tts_conn_t0) * 1000)
             await voice.start(turn.mode)
             voice.phase = "tts_submission"
             await self.send_json("assistant.text.delta", turn.turn_id, text=brain_text)
+            _tts_first_t0 = time.monotonic()
             await voice.speak_text(brain_text)
+            LOG.info("timing tts_first_frame turn=%s ms=%.1f", turn.turn_id, (time.monotonic() - _tts_first_t0) * 1000)
             brain_routed = True
 
         async def send_pcm_frame(frame: bytes) -> None:
@@ -768,8 +931,6 @@ class BridgeSession:
                 return
             packet = _audio_header(2, turn.turn_id, turn.tts_sequence) + frame
             turn.tts_sequence += 1
-            turn.tts_audio_frame_count += 1
-            turn.tts_audio_byte_count += len(frame)
             async with self.send_lock:
                 await self.ws.send(packet)
             await asyncio.sleep(FRAME_MS / 1000)
@@ -777,11 +938,11 @@ class BridgeSession:
         async def speak_failure_notice() -> None:
             """Give an audible, truthful status if the selected brain fails."""
             nonlocal downsample_buffer, voice
-            notice = "我这边暂时连不上大脑，请稍后再试。"
             await voice.close()
             voice = DoubaoDuplex()
             await voice.connect()
             await voice.start(turn.mode)
+            notice = "我这边暂时连不上大脑，请稍后再试。"
             await self.send_json("assistant.text.delta", turn.turn_id, text=notice)
             await voice.speak_text(notice)
             while not turn.cancelled.is_set():
@@ -912,10 +1073,6 @@ class BridgeSession:
                 padded = bytes(downsample_buffer) + bytes(PCM_BYTES - len(downsample_buffer))
                 await send_pcm_frame(padded)
             if not tts_started:
-                LOG.warning(
-                    "voice_output_missing session=%s turn=%r input_mode=%s tts_pcm_bytes=%d",
-                    self.session_id, turn.turn_id, turn.input_mode, turn.tts_audio_byte_count,
-                )
                 await self.send_json("turn.error", turn.turn_id, code="voice_output_missing", recoverable=True)
                 return
             if tts_started:
@@ -945,12 +1102,12 @@ class BridgeSession:
                     "failure_notice_failed session=%s turn=%r type=%s code=%s phase=%s",
                     self.session_id, turn.turn_id, type(notice_exc).__name__,
                     getattr(notice_exc, "code", "unavailable"),
-                    getattr(notice_exc, "phase", getattr(voice, "phase", "unknown")),
+                    getattr(notice_exc, "phase", voice.phase),
                 )
             if not tts_started:
                 LOG.warning(
                     "failure_notice_silent session=%s turn=%r phase=%s",
-                    self.session_id, turn.turn_id, getattr(voice, "phase", "unknown"),
+                    self.session_id, turn.turn_id, voice.phase,
                 )
             try:
                 await self.send_json(
@@ -1031,6 +1188,7 @@ class BridgeSession:
 
     async def run_continuous(self, stream: ListenStream) -> None:
         """Keep one Doubao session and one microphone uplink alive until listen.stop."""
+        _obs_listen_t0 = time.monotonic()
         voice = DoubaoDuplex()
         upload_task: asyncio.Task | None = None
         brain_task: asyncio.Task | None = None
@@ -1113,6 +1271,11 @@ class BridgeSession:
             except asyncio.CancelledError:
                 brain_ready = False
             except ProviderRequestError as exc:
+                obs.ev("brain_fail", sid=self.session_id, stm=stream.stream_id,
+                       rid=brain_turn.turn_id if brain_turn else None,
+                       mode=brain_turn.mode if brain_turn else None, code=exc.code)
+                if brain_turn is not None:
+                    self.rounds.flag(brain_turn.turn_id, "brain_fail")
                 LOG.warning(
                     "continuous_brain_failure session=%s brain=%s failure_code=%s",
                     self.session_id, brain_turn.mode if brain_turn else "unknown", exc.code,
@@ -1124,6 +1287,11 @@ class BridgeSession:
                 # A workbench adapter must not tear down the always-on mic
                 # session. Keep the audio route alive and turn unexpected
                 # adapter failures into a short, truthful spoken fallback.
+                obs.ev("brain_fail", sid=self.session_id, stm=stream.stream_id,
+                       rid=brain_turn.turn_id if brain_turn else None,
+                       mode=brain_turn.mode if brain_turn else None, code=type(exc).__name__)
+                if brain_turn is not None:
+                    self.rounds.flag(brain_turn.turn_id, "brain_fail")
                 LOG.warning(
                     "continuous_brain_failure session=%s brain=%s failure_type=%s",
                     self.session_id, brain_turn.mode if brain_turn else "unknown",
@@ -1136,7 +1304,10 @@ class BridgeSession:
             await start_ready_speech()
 
         try:
+            _obs_conn_t0 = time.monotonic()
             await voice.connect()
+            obs.ev("listen_voice_connected", sid=self.session_id, stm=stream.stream_id,
+                   connect_ms=(time.monotonic() - _obs_conn_t0) * 1000, provider_log=voice.log_id)
             await voice.start(self.mode)
             upload_task = asyncio.create_task(
                 upload_continuous_audio(), name=f"doubao-listen-uplink:{stream.stream_id}"
@@ -1184,7 +1355,12 @@ class BridgeSession:
                     continue
                 event = receive_task.result()
                 kind = event.get("type", "")
+                if kind == "input_audio_buffer.speech_stopped":
+                    obs.ev("speech_stop", sid=self.session_id, stm=stream.stream_id)
                 if kind == "input_audio_buffer.speech_started":
+                    self.rounds.speech_started()
+                    obs.ev("speech_start", sid=self.session_id, stm=stream.stream_id,
+                           barge_in=1 if (provider_output_active or native_response_active) else 0)
                     transcript_parts.clear()
                     if brain_task is not None and not brain_task.done():
                         brain_task.cancel()
@@ -1214,6 +1390,8 @@ class BridgeSession:
                     transcript = transcript.strip()
                     mode = self.mode
                     utterance_id = str(uuid.uuid4())
+                    obs.ev("asr_result", sid=self.session_id, stm=stream.stream_id, rid=utterance_id,
+                           chars=len(transcript), mode=mode)
                     brain_turn = Turn(
                         turn_id=utterance_id,
                         input_mode="ptt",
@@ -1242,7 +1420,11 @@ class BridgeSession:
                             return f"{CHAT_LABELS[selection]}当前未配置。"
                         if turn.mode not in self.chats:
                             raise ProviderNotConfigured("selected chat brain is unavailable")
-                        return await self.brain_answer(turn, turn.mode)
+                        _obs_b0 = time.monotonic()
+                        _answer = await self.brain_answer(turn, turn.mode)
+                        obs.ev("brain_done", sid=self.session_id, stm=stream.stream_id, rid=turn.turn_id,
+                               mode=turn.mode, ms=(time.monotonic() - _obs_b0) * 1000, chars=len(_answer))
+                        return _answer
                     brain_task = asyncio.create_task(generate(), name=f"brain:{utterance_id}")
                 elif kind == "response.canceled":
                     awaiting_cancel = False
@@ -1277,7 +1459,11 @@ class BridgeSession:
                             pcm_buffer.clear()
                             await send_tts_pcm(padded[:PCM_BYTES])
                         if tts_started:
+                            obs.ev("tts_done", sid=self.session_id, stm=stream.stream_id,
+                                   rid=output_turn_id, frames=output_seq, audio_ms=output_seq * FRAME_MS)
                             await self.send_json("tts.end", output_turn_id)
+                        else:
+                            obs.ev("tts_silent", sid=self.session_id, stm=stream.stream_id, rid=output_turn_id)
                         if output_user_text and output_mode:
                             self.record_exchange(output_mode, output_user_text, output_text)
                         await self.send_json("turn.completed", output_turn_id, text=output_text)
@@ -1300,6 +1486,10 @@ class BridgeSession:
                 await asyncio.gather(brain_task, return_exceptions=True)
             raise
         except (DoubaoRealtimeError, ProviderNotConfigured, TurnProtocolError) as exc:
+            obs.ev("listen_fail", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__,
+                   code=getattr(exc, "code", "unavailable"), phase=getattr(exc, "phase", voice.phase),
+                   provider_log=getattr(exc, "log_id", None) or voice.log_id)
+            self.rounds.abort_all("listen_fail")
             LOG.warning(
                 "continuous_voice_failure session=%s stream=%r type=%s code=%s phase=%s",
                 self.session_id, stream.stream_id[:8], type(exc).__name__,
@@ -1311,6 +1501,9 @@ class BridgeSession:
             except ConnectionClosed:
                 pass
         except Exception as exc:
+            obs.ev("listen_fail", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__,
+                   phase=voice.phase, provider_log=voice.log_id)
+            self.rounds.abort_all("listen_fail")
             LOG.warning(
                 "continuous_voice_failure session=%s stream=%r type=%s phase=%s",
                 self.session_id, stream.stream_id[:8], type(exc).__name__, voice.phase,
@@ -1328,6 +1521,9 @@ class BridgeSession:
                 if not upload_task.done():
                     upload_task.cancel()
                 await asyncio.gather(upload_task, return_exceptions=True)
+            obs.ev("listen_end", sid=self.session_id, stm=stream.stream_id,
+                   dur_s=time.monotonic() - _obs_listen_t0, frames_up=stream.sequence,
+                   ended_by_device=1 if stream.ended else 0, provider_log=voice.log_id)
             await voice.close()
             if self.listen_stream is stream:
                 self.listen_stream = None
@@ -1345,8 +1541,7 @@ class BridgeSession:
                 await voice.send("input_audio_buffer.commit")
                 # PTT stops microphone capture at key release. Seeduplex still
                 # requires an explicit mute commit when the client stops
-                # sending audio; otherwise the uplink keepalive expires before
-                # final ASR / tool-call events can be delivered.
+                # sending audio; otherwise final ASR / tool-call events may not arrive.
                 await voice.send("input_audio_mute.commit")
                 voice.phase = "await_model"
                 return
@@ -1356,8 +1551,8 @@ class BridgeSession:
                 chunk = frame[offset:offset + 640]
                 if len(chunk) < 640:
                     chunk += bytes(640 - len(chunk))
-                sent_at = time.monotonic()
                 voice.phase = "audio_upload"
+                sent_at = time.monotonic()
                 if turn.provider_audio_first_sent_at == 0.0:
                     turn.provider_audio_first_sent_at = sent_at
                 turn.provider_audio_last_sent_at = sent_at
@@ -1409,8 +1604,7 @@ class BridgeSession:
                     await asyncio.gather(stream.task, return_exceptions=True)
                 if self.listen_stream is stream:
                     self.listen_stream = None
-            if self.turn is not None:
-                await self.cancel_turn("device_disconnected", acknowledge=False)
+            await self.cancel_turn("device_disconnected", acknowledge=False)
 
 
 async def handler(ws: ServerConnection) -> None:
@@ -1431,10 +1625,13 @@ async def handler(ws: ServerConnection) -> None:
             return
         device_id = message.get("device_id", "")
         if message.get("type") != "session.start" or not _auth_ok(ws, device_id):
+            obs.ev("auth_fail", dev=device_id if isinstance(device_id, str) else None,
+                   reason="bad_first_message" if message.get("type") != "session.start" else "device_or_token")
             await ws.close(code=1008, reason="device authentication failed")
             return
         async with ACTIVE_DEVICES_LOCK:
             if device_id in ACTIVE_DEVICES:
+                obs.ev("session_rejected", dev=device_id, reason="device_session_already_active")
                 await ws.close(code=1013, reason="device session already active")
                 return
             histories = history_for_device(device_id)
@@ -1444,24 +1641,36 @@ async def handler(ws: ServerConnection) -> None:
             await ws.close(code=1011, reason="voice providers unavailable")
             return
         chats = {}
-        if os.getenv("HERMES_BASE_URL") and os.getenv("HERMES_API_KEY"):
+        if VERIFIED_MODES.get("hermes") and os.getenv("HERMES_BASE_URL") and os.getenv("HERMES_API_KEY"):
             chats["hermes"] = OpenAIChat("HERMES")
-        if all(os.getenv(f"HUNYUAN_{setting}") for setting in ("BASE_URL", "API_KEY", "MODEL")):
+        if VERIFIED_MODES.get("companion") and all(
+            os.getenv(f"HUNYUAN_{setting}") for setting in ("BASE_URL", "API_KEY", "MODEL")
+        ):
             chats["companion"] = OpenAIChat("HUNYUAN")
-        if os.getenv("FEIYU_GATEWAY_URL"):
+        if VERIFIED_MODES.get("feiyu") and os.getenv("FEIYU_GATEWAY_URL"):
             chats["feiyu"] = FeiyuGatewayChat()
-        else:
+        elif VERIFIED_MODES.get("feiyu"):
             try:
                 chats["feiyu"] = DSHHeadlessChat()
             except ProviderNotConfigured:
                 pass
         session = BridgeSession(ws, device_id, chats, histories)
+        obs.ev("ws_session", sid=session.session_id, dev=device_id, modes=",".join(chats) or "none")
         await session.handle_text(first)
         await session.run()
     except (asyncio.TimeoutError, json.JSONDecodeError, ProviderNotConfigured, KeyError, ValueError) as exc:
+        obs.ev("session_rejected", reason=type(exc).__name__)
         LOG.warning("session rejected reason=%s", type(exc).__name__)
         await ws.close(code=1008, reason="session setup failed")
     finally:
+        if session is not None:
+            try:
+                session.rounds.abort_all("session_end")
+                obs.ev("session_end", sid=session.session_id, dev=registered_device,
+                       dur_s=time.monotonic() - session.opened_at, rounds=session.rounds.count,
+                       rounds_ok=session.rounds.ok, close_code=getattr(ws, "close_code", None))
+            except Exception:
+                pass
         if registered_device is not None:
             async with ACTIVE_DEVICES_LOCK:
                 ACTIVE_DEVICES.discard(registered_device)
@@ -1479,18 +1688,26 @@ async def handler(ws: ServerConnection) -> None:
 def process_request(connection: ServerConnection, request: Request) -> Response | None:
     if request.path != "/healthz":
         return None
-    # Liveness only: provider/backend readiness is confirmed by authenticated
-    # session.ready and its supported_modes, never by this public endpoint.
+    # Minimal, unauthenticated local health response. No provider URL or secret leaks.
+    body = {
+        "status": "ok",
+        "service": "c152-bridge",
+        "providers": "configured",
+        "verified_modes": [mode for mode, ok in VERIFIED_MODES.items() if ok],
+        "mode_status": dict(MODE_STATUS),
+    }
     return Response(
         200,
         "OK",
         Headers([("Content-Type", "application/json"), ("Cache-Control", "no-store")]),
-        b'{"status":"ok","service":"c152-bridge","scope":"process"}',
+        json.dumps(body, separators=(",", ":")).encode(),
     )
 
 
 async def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    obs.setup()
+    obs.ev("bridge_start", pid=os.getpid(), **obs.code_versions())
     host = os.environ.get("C152_BIND_HOST", "127.0.0.1")
     port = int(os.environ.get("C152_BIND_PORT", "8765"))
     if host not in ("127.0.0.1", "::1", "localhost"):
@@ -1508,6 +1725,9 @@ async def main() -> None:
     )
     if not (has_hermes or has_companion or has_feiyu):
         raise RuntimeError("Configure at least one chat destination: Hermes, companion, or Feiyu DSH")
+    await verify_modes()
+    if not any(VERIFIED_MODES.values()):
+        raise RuntimeError("No chat destination passed free readiness check")
     # Reject startup without the shared Doubao speech credential.
     global DOUBAO_CONFIGURED
     DOUBAO_CONFIGURED = bool(os.environ.get("DOUBAO_API_KEY"))

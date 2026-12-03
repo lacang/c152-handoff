@@ -22,23 +22,7 @@ class ProviderRequestError(RuntimeError):
         super().__init__(code)
 
 
-_FEIYU_GATEWAY_ERROR_CODES = {
-    "timeout": "feiyu_timeout",
-    "auth": "feiyu_auth",
-    "quota": "feiyu_quota",
-    "headless_exit": "feiyu_headless_exit",
-    "empty_answer": "feiyu_empty_answer",
-    "session_error": "feiyu_session_error",
-    "task_error": "feiyu_task_error",
-}
-
-
-def _feiyu_failure_code(detail: str, structured_code: str = "") -> str:
-    # Prefer a bounded machine-readable code when a gateway supports it. Never
-    # forward arbitrary upstream error text to logs or the watch.
-    normalized_code = structured_code.strip().lower()
-    if normalized_code in _FEIYU_GATEWAY_ERROR_CODES:
-        return _FEIYU_GATEWAY_ERROR_CODES[normalized_code]
+def _feiyu_failure_code(detail: str) -> str:
     value = detail.lower()
     if "timeout" in value or "timed out" in value or "超时" in value:
         return "feiyu_timeout"
@@ -147,15 +131,14 @@ class OpenAIChat:
                             return
                         try:
                             event = json.loads(data)
-                        except ValueError:
-                            raise ProviderRequestError("chat_invalid_event")
+                        except ValueError as exc:
+                            raise ProviderRequestError("chat_invalid_event") from exc
                         if isinstance(event, dict) and event.get("error"):
                             raise ProviderRequestError("chat_upstream_error")
                         try:
                             fragment = event["choices"][0].get("delta", {}).get("content")
                         except (KeyError, IndexError, TypeError):
-                            # Ignore metadata-only SSE events, but don't hide
-                            # explicit provider errors or malformed JSON above.
+                            # Ignore metadata-only SSE events, not explicit errors.
                             continue
                         if isinstance(fragment, str) and fragment:
                             received_content = True
@@ -166,7 +149,6 @@ class OpenAIChat:
             raise ProviderRequestError("chat_timeout") from exc
         except aiohttp.ClientError as exc:
             raise ProviderRequestError("chat_transport_error") from exc
-
 
 class DSHHeadlessChat:
     """Run the existing Feiyu/DSH headless workbench without copying credentials.
@@ -322,10 +304,7 @@ class FeiyuGatewayChat:
             raise ProviderRequestError("feiyu_transport_error") from exc
         if not isinstance(payload, dict) or payload.get("ok") is not True:
             detail = payload.get("error", "") if isinstance(payload, dict) else ""
-            structured_code = payload.get("error_code", "") if isinstance(payload, dict) else ""
-            if not isinstance(structured_code, str):
-                structured_code = ""
-            raise ProviderRequestError(_feiyu_failure_code(str(detail), structured_code))
+            raise ProviderRequestError(_feiyu_failure_code(str(detail)))
         answer = payload.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise ProviderRequestError("feiyu_empty_answer")
