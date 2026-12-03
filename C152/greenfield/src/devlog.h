@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
-constexpr size_t kDevLogLineBytes = 112;
+constexpr size_t kDevLogLineBytes = 128;
 
 struct DevLogEntry {
   uint32_t t_ms;   // device uptime when the event happened

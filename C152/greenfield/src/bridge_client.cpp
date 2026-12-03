@@ -5,6 +5,7 @@
 #include <esp_websocket_client.h>
 #include <esp_err.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <Preferences.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
@@ -30,14 +31,19 @@ constexpr uint32_t kSocketRetryDelayMs = 5000;
 esp_websocket_client_handle_t socket_client = nullptr;
 Preferences preferences;
 portMUX_TYPE queue_mux = portMUX_INITIALIZER_UNLOCKED;
-int16_t tx_queue[kTxQueueSlots][kFrameSamples];
-int16_t rx_queue[kRxQueueSlots][kFrameSamples];
+// Large buffers live in PSRAM (allocated once in ensure_buffers()) so they do
+// not eat the scarce internal SRAM needed by WiFi/TLS/I2S DMA. They are only
+// touched by tasks (never ISRs) and never handed to DMA.
+using Frame = int16_t[kFrameSamples];
+Frame* tx_queue = nullptr;
+Frame* rx_queue = nullptr;
 size_t tx_head = 0, tx_tail = 0, tx_count = 0;
 size_t rx_head = 0, rx_tail = 0, rx_count = 0;
 size_t rx_queue_high_water = 0;
 int16_t tx_partial[kFrameSamples];
 size_t tx_partial_count = 0;
-uint8_t packet[kHeaderBytes + kFrameBytes * kMaxBatchFrames];
+constexpr size_t kPacketBytes = kHeaderBytes + kFrameBytes * kMaxBatchFrames;
+uint8_t* packet = nullptr;
 uint8_t turn_bytes[16]{};
 uint8_t playback_turn_bytes[16]{};
 char playback_turn_id[37] = "";
@@ -110,7 +116,7 @@ bool time_sync_ready = false;
 uint32_t last_time_sync_diag_ms = 0;
 char bridge_uri[256] = "";
 constexpr size_t kInboundMessageBytes = 4096;
-uint8_t inbound_message[kInboundMessageBytes];
+uint8_t* inbound_message = nullptr;
 size_t inbound_length = 0;
 size_t inbound_expected = 0;
 uint8_t inbound_opcode = 0;
@@ -151,7 +157,7 @@ void websocket_event_handler(void* argument, esp_event_base_t, int32_t event_id,
     client->onEvent(kTransportError, nullptr, 0);
     return;
   }
-  if (event_id != WEBSOCKET_EVENT_DATA || event_data == nullptr) return;
+  if (event_id != WEBSOCKET_EVENT_DATA || event_data == nullptr || inbound_message == nullptr) return;
 
   const auto* data = static_cast<const esp_websocket_event_data_t*>(event_data);
   if (data->payload_len < 0 || data->data_len < 0 ||
@@ -360,10 +366,13 @@ void log_heartbeat(bool ws_up) {
   txq = tx_count;
   rxq = rx_count;
   portEXIT_CRITICAL(&queue_mux);
-  DEVLOG("HB rssi=%d heap=%lu heap_min=%lu psram=%lu up_s=%lu ws=%u ready=%u listen=%u tts=%u recon=%lu txq=%u rxq=%u",
+  DEVLOG("HB rssi=%d heap=%lu hmin=%lu lblk=%lu psram=%lu up_s=%lu ws=%u rdy=%u ls=%u tts=%u rc=%lu txq=%u rxq=%u",
          WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
-         static_cast<unsigned long>(ESP.getFreeHeap()), static_cast<unsigned long>(ESP.getMinFreeHeap()),
-         static_cast<unsigned long>(ESP.getFreePsram()), static_cast<unsigned long>(millis() / 1000),
+         static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+         static_cast<unsigned long>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+         static_cast<unsigned long>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+         static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+         static_cast<unsigned long>(millis() / 1000),
          ws_up ? 1 : 0, session_ready ? 1 : 0, continuous_listen.load() ? 1 : 0,
          tts_active.load() ? 1 : 0, static_cast<unsigned long>(reconnect_count),
          static_cast<unsigned>(txq), static_cast<unsigned>(rxq));
@@ -399,7 +408,38 @@ void flush_devlog() {
   if (send_text(encoded)) devlog_commit(n);
 }
 
+void* alloc_big(size_t bytes, bool* in_psram) {
+  void* p = heap_caps_calloc(1, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (p != nullptr) {
+    if (in_psram != nullptr) *in_psram = true;
+    return p;
+  }
+  if (in_psram != nullptr) *in_psram = false;
+  return heap_caps_calloc(1, bytes, MALLOC_CAP_8BIT);  // fall back to internal RAM
+}
+
+bool ensure_buffers() {
+  if (tx_queue != nullptr && rx_queue != nullptr && packet != nullptr && inbound_message != nullptr) return true;
+  const uint32_t before = ESP.getFreeHeap();
+  bool a = false, b = false, c = false, d = false;
+  tx_queue = static_cast<Frame*>(alloc_big(sizeof(Frame) * kTxQueueSlots, &a));
+  rx_queue = static_cast<Frame*>(alloc_big(sizeof(Frame) * kRxQueueSlots, &b));
+  packet = static_cast<uint8_t*>(alloc_big(kPacketBytes, &c));
+  inbound_message = static_cast<uint8_t*>(alloc_big(kInboundMessageBytes, &d));
+  DEVLOG("MEM_BUFFERS tx=%u rx=%u pkt=%u in=%u psram=%u%u%u%u heap_before=%lu heap_after=%lu",
+         static_cast<unsigned>(sizeof(Frame) * kTxQueueSlots), static_cast<unsigned>(sizeof(Frame) * kRxQueueSlots),
+         static_cast<unsigned>(kPacketBytes), static_cast<unsigned>(kInboundMessageBytes), a, b, c, d,
+         static_cast<unsigned long>(before), static_cast<unsigned long>(ESP.getFreeHeap()));
+  return tx_queue != nullptr && rx_queue != nullptr && packet != nullptr && inbound_message != nullptr;
+}
+
 void C152BridgeClient::begin() {
+  if (!ensure_buffers()) {
+    provisioning = true;
+    snprintf(status_line, sizeof(status_line), "内存不足");
+    devlog_line("BRIDGE_DISABLED reason=buffer_alloc_failed");
+    return;
+  }
   load_local_credentials();
   if (!service_configured()) {
     provisioning = true;
@@ -882,6 +922,7 @@ void C152BridgeClient::cycleChatModel() {
 }
 
 void C152BridgeClient::pushPcm(const int16_t* samples, size_t count) {
+  if (tx_queue == nullptr) return;
   if (!turn_active || samples == nullptr) return;
   size_t offset = 0;
   portENTER_CRITICAL(&queue_mux);
@@ -975,6 +1016,7 @@ void C152BridgeClient::reportPlayback(const char* status) {
 }
 
 bool C152BridgeClient::takeTtsFrame(int16_t* destination, size_t capacity_samples) {
+  if (rx_queue == nullptr) return false;
   if (destination == nullptr || capacity_samples < kFrameSamples) return false;
   bool have_frame = false;
   portENTER_CRITICAL(&queue_mux);
