@@ -1,4 +1,5 @@
 #include "duplex_audio.h"
+#include "devlog.h"
 
 #include <M5Unified.h>
 #include <Arduino.h>
@@ -178,25 +179,25 @@ C152DuplexAudio DuplexAudio;
 bool C152DuplexAudio::begin() {
   if (initialized.load()) return true;
   if (!configure_i2s_both()) {
-    Serial.println("DUPLEX_AUDIO_INIT failed=i2s_channels");
+    devlog_line("DUPLEX_AUDIO_INIT failed=i2s_channels");
     return false;
   }
   if (!configure_es8311_both()) {
-    Serial.println("DUPLEX_AUDIO_INIT failed=es8311_both");
+    devlog_line("DUPLEX_AUDIO_INIT failed=es8311_both");
     return false;
   }
   if (!create_aec()) {
-    Serial.println("DUPLEX_AUDIO_INIT failed=fd_aec");
+    devlog_line("DUPLEX_AUDIO_INIT failed=fd_aec");
     return false;
   }
   audio_task_running.store(true, std::memory_order_release);
   if (xTaskCreatePinnedToCore(taskEntry, "c152_duplex_audio", 8192, this, 20, nullptr, 1) != pdPASS) {
     audio_task_running.store(false, std::memory_order_release);
-    Serial.println("DUPLEX_AUDIO_INIT failed=audio_task");
+    devlog_line("DUPLEX_AUDIO_INIT failed=audio_task");
     return false;
   }
   initialized.store(true, std::memory_order_release);
-  Serial.printf("DUPLEX_AUDIO_INIT i2s_tx_rx=1 rate=%lu aec=fd_low_cost frame=%u\n",
+  DEVLOG("DUPLEX_AUDIO_INIT i2s_tx_rx=1 rate=%lu aec=fd_low_cost frame=%u\n",
                 static_cast<unsigned long>(kSampleRate), static_cast<unsigned>(aec_frame_samples));
   return true;
 }
@@ -277,7 +278,7 @@ void C152DuplexAudio::audioTask() {
     const esp_err_t write_result = i2s_channel_write(
         tx_channel, tx_stereo, stereo_bytes, &bytes_written, 100);
     if (write_result != ESP_OK || bytes_written != stereo_bytes) {
-      Serial.printf("DUPLEX_AUDIO_IO write_error=%s bytes=%u\n",
+      DEVLOG("DUPLEX_AUDIO_IO write_error=%s bytes=%u\n",
                     esp_err_to_name(write_result), static_cast<unsigned>(bytes_written));
     }
   }

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include "bridge_client.h"
+#include "devlog.h"
 #include "interaction.h"
 #include "animation_logic.h"
 #include "duplex_audio.h"
@@ -574,7 +575,7 @@ void begin_capture(const char* input_mode = "ptt") {
     listen_start_deadline_ms = millis() + 15000;
     state = UiState::kWarming;
     pulse_haptic(58, 18);
-    Serial.printf("DUPLEX_LISTEN_WAIT brain=%s\n", Bridge.modeText());
+    DEVLOG("DUPLEX_LISTEN_WAIT brain=%s\n", Bridge.modeText());
     draw_ui();
     return;
   }
@@ -582,7 +583,7 @@ void begin_capture(const char* input_mode = "ptt") {
   if (barge_in) {
     M5.Speaker.stop();
     pulse_haptic(150, 45);
-    Serial.println("BARGE_IN source=button_A action=stop_playback_start_capture");
+    devlog_line("BARGE_IN source=button_A action=stop_playback_start_capture");
   } else {
     pulse_haptic(strcmp(input_mode, "long") == 0 ? 105 : 72,
                  strcmp(input_mode, "long") == 0 ? 42 : 24);
@@ -598,7 +599,7 @@ void begin_capture(const char* input_mode = "ptt") {
     state = UiState::kError;
     snprintf(local_error_text, sizeof(local_error_text), "对话未能启动，请重试");
     local_error_until_ms = millis() + 4000;
-    Serial.println("PTT_START_FAILED stage=turn_start");
+    devlog_line("PTT_START_FAILED stage=turn_start");
     draw_ui();
     return;
   }
@@ -612,7 +613,7 @@ void begin_capture(const char* input_mode = "ptt") {
     state = UiState::kError;
     snprintf(local_error_text, sizeof(local_error_text), "麦克风启动失败，请重试");
     local_error_until_ms = millis() + 4000;
-    Serial.println("C152_ERROR code=mic_begin_failed");
+    devlog_line("C152_ERROR code=mic_begin_failed");
     draw_ui();
     return;
   }
@@ -638,12 +639,12 @@ void begin_capture(const char* input_mode = "ptt") {
     state = UiState::kError;
     snprintf(local_error_text, sizeof(local_error_text), "麦克风未能开始录音");
     local_error_until_ms = millis() + 4000;
-    Serial.println("C152_ERROR code=mic_record_request_failed");
+    devlog_line("C152_ERROR code=mic_record_request_failed");
     draw_ui();
     return;
   }
   mic_warmup_until_ms = capture_started_ms + 150;
-  Serial.printf("PTT_START rate=16000 channels=1 format=pcm_s16le input_mode=%s\n", input_mode);
+  DEVLOG("PTT_START rate=16000 channels=1 format=pcm_s16le input_mode=%s\n", input_mode);
   draw_ui();
 }
 
@@ -656,7 +657,7 @@ void end_capture() {
     state = UiState::kReady;
     last_character_draw = 0;
     pulse_haptic(125, 32);
-    Serial.printf("DUPLEX_LISTEN_STOP hold_ms=%lu\n",
+    DEVLOG("DUPLEX_LISTEN_STOP hold_ms=%lu\n",
                   static_cast<unsigned long>(millis() - capture_started_ms));
     draw_ui();
     return;
@@ -683,7 +684,7 @@ void end_capture() {
   pulse_haptic(125, 32);
   state = UiState::kReady;
   last_character_draw = 0;
-  Serial.printf("PTT_STOP hold_ms=%lu record_requests=%lu callback_blocks=%lu samples=%lu callback_span_ms=%lu streaming=1\n",
+  DEVLOG("PTT_STOP hold_ms=%lu record_requests=%lu callback_blocks=%lu samples=%lu callback_span_ms=%lu streaming=1\n",
                 static_cast<unsigned long>(released_at_ms - capture_started_ms),
                 static_cast<unsigned long>(mic_record_requests.load()),
                 static_cast<unsigned long>(mic_callback_blocks.load()),
@@ -705,7 +706,7 @@ void stop_playback() {
   Bridge.interruptTurn("button_b_stop");
   pulse_haptic(145, 42);
   state = UiState::kStopped;
-  Serial.println("PLAYBACK_STOP button=B");
+  devlog_line("PLAYBACK_STOP button=B");
   draw_ui();
 }
 
@@ -733,15 +734,17 @@ void setup() {
   M5.begin(config);
   M5.Speaker.setBufferReleaseCallback(nullptr, on_tts_buffer_released);
   Serial.begin(115200);
+  devlog_begin();
   haptic_available =
       (M5.Power.getPowerOutputCaps() & m5::Power_Class::cap_set_vibration) != 0;
-  Serial.printf("C152_HAPTIC available=%u\n", haptic_available ? 1 : 0);
+  DEVLOG("C152_HAPTIC available=%u\n", haptic_available ? 1 : 0);
 #ifdef C152_DIAGNOSTICS
   const uint32_t serial_wait_until = millis() + 7000;
   while (!Serial && static_cast<int32_t>(serial_wait_until - millis()) > 0) delay(10);
-  Serial.println("C152_DIAGNOSTICS boot=1 credentials=redacted");
+  devlog_line("C152_DIAGNOSTICS boot=1 credentials=redacted");
 #endif
-  Serial.printf("C152_BOARD id=%d\n", static_cast<int>(M5.getBoard()));
+  DEVLOG("C152_BOOT boot=%s fw=%s", devlog_boot_id(), __DATE__ " " __TIME__);
+  DEVLOG("C152_BOARD id=%d\n", static_cast<int>(M5.getBoard()));
   M5.Display.setRotation(0);
   M5.Mic.setBufferReleaseCallback(nullptr, on_mic_block);
   DuplexAudio.setVolumeStep(volume_step);
@@ -750,7 +753,7 @@ void setup() {
   character_canvas.setPsram(true);
   character_canvas.setColorDepth(16);
   character_canvas.createSprite(M5.Display.width(), M5.Display.height());
-  Serial.printf("C152 audio_ready=%u mode=%s\n", duplex_audio_ready ? 1 : 0,
+  DEVLOG("C152 audio_ready=%u mode=%s\n", duplex_audio_ready ? 1 : 0,
                 duplex_audio_ready ? "duplex_candidate" : "ptt_fallback");
   draw_ui();
 }
@@ -782,7 +785,7 @@ void loop() {
     }
     mic_started = false;
     state = Bridge.ready() ? UiState::kError : UiState::kReady;
-    Serial.printf("PTT_ABORT reason=%s\n", Bridge.ready() ? "turn_cancelled" : "bridge_disconnected");
+    DEVLOG("PTT_ABORT reason=%s\n", Bridge.ready() ? "turn_cancelled" : "bridge_disconnected");
     draw_ui();
   }
   if (listen_start_pending) {
@@ -795,7 +798,7 @@ void loop() {
                Bridge.ready() ? "连接语音服务超时" : Bridge.statusText());
       local_error_until_ms = millis() + 4000;
       pulse_haptic(190, 65);
-      Serial.println("DUPLEX_LISTEN_FAILED stage=provider_ready");
+      devlog_line("DUPLEX_LISTEN_FAILED stage=provider_ready");
       draw_ui();
     } else if (Bridge.continuousListeningReady()) {
       listen_start_pending = false;
@@ -804,7 +807,7 @@ void loop() {
       capture_started_ms = millis();
       state = UiState::kListening;
       pulse_haptic(72, 24);
-      Serial.printf("DUPLEX_LISTEN_START brain=%s\n", Bridge.modeText());
+      DEVLOG("DUPLEX_LISTEN_START brain=%s\n", Bridge.modeText());
       draw_ui();
     }
   }
@@ -902,7 +905,7 @@ void loop() {
   // short-click action until release so a hold can enter PTT without starting
   // or resetting the timer first.
   if (M5.BtnA.wasPressed()) {
-    Serial.printf("BUTTON_A event=pressed page=%u mic=%u bridge=%u\n",
+    DEVLOG("BUTTON_A event=pressed page=%u mic=%u bridge=%u\n",
                   static_cast<unsigned>(page), mic_started ? 1 : 0,
                   Bridge.ready() ? 1 : 0);
     if (page == Page::Stopwatch) {
@@ -953,7 +956,7 @@ void loop() {
     pulse_haptic(58, 18);
     draw_stopwatch(false);
   } else if (M5.BtnB.wasPressed()) {
-    Serial.printf("BUTTON_B event=pressed page=%u bridge=%u\n",
+    DEVLOG("BUTTON_B event=pressed page=%u bridge=%u\n",
                   static_cast<unsigned>(page), Bridge.ready() ? 1 : 0);
     Bridge.cycleChatModel();
     pulse_haptic(65, 22);
@@ -1018,7 +1021,7 @@ void loop() {
       Bridge.reportPlayback("speaker_started");
     } else if (!speaker_begin_failure_reported) {
       speaker_begin_failure_reported = true;
-      Serial.println("PLAYBACK_ERROR code=speaker_begin_failed");
+      devlog_line("PLAYBACK_ERROR code=speaker_begin_failed");
       Bridge.reportPlayback("speaker_begin_failed");
     }
   }
@@ -1035,7 +1038,7 @@ void loop() {
       }
       if (!M5.Speaker.playRaw(tts_frames[i], kTtsFrameSamples, kSampleRate, false, 1, 0)) {
         tts_frame_busy[i].store(false, std::memory_order_release);
-        Serial.println("PLAYBACK_QUEUE_REJECTED");
+        devlog_line("PLAYBACK_QUEUE_REJECTED");
         continue;
       }
       if (state != UiState::kPlaying) {
@@ -1082,6 +1085,38 @@ void loop() {
   if (page == Page::Stopwatch && !mic_started &&
       millis() - stopwatch_last_draw >= kAnimationFrameMs) {
     draw_stopwatch(false);
+  }
+  // Observability: log state edges (page, UI state, mic, speaker) once each.
+  {
+    static UiState last_logged_state = state.load();
+    const UiState cur_state = state.load();
+    static Page last_logged_page = page;
+    static bool last_logged_mic = mic_started;
+    static bool last_logged_speaker = speaker_started;
+    static bool last_logged_bridge = false;
+    if (cur_state != last_logged_state) {
+      DEVLOG("UI_STATE from=%u to=%u page=%u", static_cast<unsigned>(last_logged_state),
+             static_cast<unsigned>(cur_state), static_cast<unsigned>(page));
+      last_logged_state = cur_state;
+    }
+    if (page != last_logged_page) {
+      DEVLOG("PAGE from=%u to=%u", static_cast<unsigned>(last_logged_page), static_cast<unsigned>(page));
+      last_logged_page = page;
+    }
+    if (mic_started != last_logged_mic) {
+      DEVLOG("MIC %s listen=%u ready=%u", mic_started ? "on" : "off",
+             Bridge.continuousListening() ? 1 : 0, Bridge.continuousListeningReady() ? 1 : 0);
+      last_logged_mic = mic_started;
+    }
+    if (speaker_started != last_logged_speaker) {
+      DEVLOG("SPEAKER %s backlog=%u", speaker_started ? "on" : "off",
+             static_cast<unsigned>(Bridge.ttsBacklogFrames()));
+      last_logged_speaker = speaker_started;
+    }
+    if (Bridge.ready() != last_logged_bridge) {
+      DEVLOG("BRIDGE_READY %u mode=%s", Bridge.ready() ? 1 : 0, Bridge.modeText());
+      last_logged_bridge = Bridge.ready();
+    }
   }
   update_haptic();
   M5.delay(5);

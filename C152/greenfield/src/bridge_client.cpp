@@ -1,4 +1,5 @@
 #include "bridge_client.h"
+#include "devlog.h"
 
 #include <ArduinoJson.h>
 #include <esp_websocket_client.h>
@@ -69,6 +70,11 @@ std::atomic<bool> tts_active{false};
 bool turn_ending = false;
 std::atomic<bool> continuous_listen{false};
 std::atomic<bool> continuous_ready{false};
+uint32_t reconnect_count = 0;
+uint32_t last_heartbeat_ms = 0;
+uint32_t last_tx_report_ms = 0;
+uint32_t last_devlog_flush_ms = 0;
+std::atomic<uint32_t> rx_audio_frames{0};
 uint32_t capture_hold_ms = 0;
 uint32_t mic_record_requests = 0;
 uint32_t mic_callback_blocks = 0;
@@ -197,8 +203,8 @@ void start_network(C152BridgeClient* client) {
            static_cast<unsigned>(C152_BRIDGE_PORT), C152_BRIDGE_PATH);
   snprintf(status_line, sizeof(status_line), "正在连接网络");
   network_started = true;
-  Serial.println("BRIDGE_START transport=wss auth=nvs_device_token");
-  Serial.printf("BRIDGE_WIFI status=%d\n", last_wifi_status);
+  devlog_line("BRIDGE_START transport=wss auth=nvs_device_token");
+  DEVLOG("BRIDGE_WIFI status=%d\n", last_wifi_status);
 }
 
 void load_local_credentials() {
@@ -330,12 +336,75 @@ void write_u32_be(uint8_t* p, uint32_t n) {
 
 C152BridgeClient Bridge;
 
+// ---- observability helpers (logging only; no behaviour change) ----
+const char* reset_reason_text() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_USB: return "usb";
+    default: return "other";
+  }
+}
+
+void log_heartbeat(bool ws_up) {
+  if (millis() - last_heartbeat_ms < 30000) return;
+  last_heartbeat_ms = millis();
+  size_t txq, rxq;
+  portENTER_CRITICAL(&queue_mux);
+  txq = tx_count;
+  rxq = rx_count;
+  portEXIT_CRITICAL(&queue_mux);
+  DEVLOG("HB rssi=%d heap=%lu heap_min=%lu psram=%lu up_s=%lu ws=%u ready=%u listen=%u tts=%u recon=%lu txq=%u rxq=%u",
+         WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+         static_cast<unsigned long>(ESP.getFreeHeap()), static_cast<unsigned long>(ESP.getMinFreeHeap()),
+         static_cast<unsigned long>(ESP.getFreePsram()), static_cast<unsigned long>(millis() / 1000),
+         ws_up ? 1 : 0, session_ready ? 1 : 0, continuous_listen.load() ? 1 : 0,
+         tts_active.load() ? 1 : 0, static_cast<unsigned long>(reconnect_count),
+         static_cast<unsigned>(txq), static_cast<unsigned>(rxq));
+}
+
+// Upload the device ring buffer as a "device.log" control message. At most one
+// small message every 400 ms; entries are only removed after a successful send,
+// so lines logged while offline are replayed after the next session.ready.
+void flush_devlog() {
+  if (!session_ready || !socket_connected || devlog_pending() == 0) return;
+  if (millis() - last_devlog_flush_ms < 400) return;
+  last_devlog_flush_ms = millis();
+  DevLogEntry batch[5];
+  const size_t n = devlog_peek(batch, 5);
+  if (n == 0) return;
+  StaticJsonDocument<1536> message;
+  message["type"] = "device.log";
+  message["session_id"] = session_id;
+  message["event_id"] = event_sequence++;
+  message["timestamp_ms"] = millis();
+  message["boot_id"] = devlog_boot_id();
+  const uint32_t dropped = devlog_dropped_take();
+  if (dropped > 0) message["dropped"] = dropped;
+  JsonArray events = message["events"].to<JsonArray>();
+  for (size_t i = 0; i < n; ++i) {
+    JsonObject item = events.add<JsonObject>();
+    item["t"] = batch[i].t_ms;
+    item["n"] = batch[i].seq;
+    item["m"] = static_cast<const char*>(batch[i].line);
+  }
+  String encoded;
+  serializeJson(message, encoded);
+  if (send_text(encoded)) devlog_commit(n);
+}
+
 void C152BridgeClient::begin() {
   load_local_credentials();
   if (!service_configured()) {
     provisioning = true;
     snprintf(status_line, sizeof(status_line), "语音服务未配置");
-    Serial.println("BRIDGE_DISABLED reason=host_or_ca_missing");
+    devlog_line("BRIDGE_DISABLED reason=host_or_ca_missing");
     return;
   }
   if (!provisioned()) {
@@ -379,11 +448,11 @@ void C152BridgeClient::loop() {
     const int wifi_status = static_cast<int>(WiFi.status());
     if (wifi_status != last_wifi_status) {
       last_wifi_status = wifi_status;
-      Serial.printf("BRIDGE_WIFI status=%d\n", wifi_status);
+      DEVLOG("BRIDGE_WIFI status=%d\n", wifi_status);
     }
     if (millis() - last_wifi_diag_ms >= 3000) {
       last_wifi_diag_ms = millis();
-      Serial.printf("BRIDGE_WAIT_WIFI status=%d\n", wifi_status);
+      DEVLOG("BRIDGE_WAIT_WIFI status=%d\n", wifi_status);
     }
     session_ready = false;
     socket_connected = false;
@@ -397,7 +466,7 @@ void C152BridgeClient::loop() {
   }
   if (last_wifi_status != WL_CONNECTED) {
     last_wifi_status = WL_CONNECTED;
-    Serial.printf("BRIDGE_WIFI status=%d\n", last_wifi_status);
+    DEVLOG("BRIDGE_WIFI status=%d\n", last_wifi_status);
   }
   if (!time_sync_started) {
     // Certificate validation checks validity dates. ESP32 has no battery-backed
@@ -406,21 +475,21 @@ void C152BridgeClient::loop() {
     time_sync_started = true;
     last_time_sync_diag_ms = millis();
     snprintf(status_line, sizeof(status_line), "正在校准网络时间");
-    Serial.println("BRIDGE_TIME_SYNC_START");
+    devlog_line("BRIDGE_TIME_SYNC_START");
     return;
   }
   time_t current_time = time(nullptr);
   if (current_time < 1700000000) {
     if (millis() - last_time_sync_diag_ms >= 3000) {
       last_time_sync_diag_ms = millis();
-      Serial.println("BRIDGE_WAIT_TIME_SYNC");
+      devlog_line("BRIDGE_WAIT_TIME_SYNC");
     }
     snprintf(status_line, sizeof(status_line), "正在校准网络时间");
     return;
   }
   if (!time_sync_ready) {
     time_sync_ready = true;
-    Serial.println("BRIDGE_TIME_SYNC_READY");
+    devlog_line("BRIDGE_TIME_SYNC_READY");
   }
   if (socket_started && !socket_connected) {
     const uint32_t now = millis();
@@ -429,7 +498,7 @@ void C152BridgeClient::loop() {
     if (now - timeout_origin >= kSocketAttemptTimeoutMs) {
       // The SDK auto-reconnect can stall after a transient tunnel/TLS failure.
       // Recreate the client from the main loop, never from its event callback.
-      Serial.println("BRIDGE_SOCKET_RECYCLE reason=connect_timeout");
+      devlog_line("BRIDGE_SOCKET_RECYCLE reason=connect_timeout");
       if (socket_client != nullptr) {
         esp_websocket_client_stop(socket_client);
         esp_websocket_client_destroy(socket_client);
@@ -466,13 +535,13 @@ void C152BridgeClient::loop() {
       socket_client = esp_websocket_client_init(&config);
       if (socket_client == nullptr) {
         snprintf(status_line, sizeof(status_line), "连接模块初始化失败");
-        Serial.println("BRIDGE_ERROR stage=client_init result=null");
+        devlog_line("BRIDGE_ERROR stage=client_init result=null");
         return;
       }
       const esp_err_t register_result = esp_websocket_register_events(
           socket_client, WEBSOCKET_EVENT_ANY, websocket_event_handler, this);
       if (register_result != ESP_OK) {
-        Serial.printf("BRIDGE_ERROR stage=event_register code=%s\n",
+        DEVLOG("BRIDGE_ERROR stage=event_register code=%s\n",
                       esp_err_to_name(register_result));
         esp_websocket_client_destroy(socket_client);
         socket_client = nullptr;
@@ -481,7 +550,7 @@ void C152BridgeClient::loop() {
       }
       const esp_err_t start_result = esp_websocket_client_start(socket_client);
       if (start_result != ESP_OK) {
-        Serial.printf("BRIDGE_ERROR stage=client_start code=%s\n",
+        DEVLOG("BRIDGE_ERROR stage=client_start code=%s\n",
                       esp_err_to_name(start_result));
         if (socket_client != nullptr) {
           esp_websocket_client_destroy(socket_client);
@@ -495,7 +564,7 @@ void C152BridgeClient::loop() {
       socket_disconnected_at_ms = 0;
       socket_retry_after_ms = 0;
       snprintf(status_line, sizeof(status_line), "正在建立安全连接");
-      Serial.println("BRIDGE_SOCKET_START transport=esp_idf_wss");
+      devlog_line("BRIDGE_SOCKET_START transport=esp_idf_wss");
     }
   }
 
@@ -503,8 +572,14 @@ void C152BridgeClient::loop() {
     esp_websocket_client_close(socket_client, pdMS_TO_TICKS(1000));
   }
   if (hello_pending.exchange(false) && socket_connected) {
-    StaticJsonDocument<256> hello;
+    StaticJsonDocument<512> hello;
     hello["type"] = "session.start";
+    hello["fw"] = __DATE__ " " __TIME__;
+    hello["boot_id"] = devlog_boot_id();
+    hello["reset_reason"] = reset_reason_text();
+    hello["wifi_rssi"] = WiFi.RSSI();
+    hello["free_heap"] = ESP.getFreeHeap();
+    hello["reconnects"] = reconnect_count;
     hello["protocol"] = 1;
     hello["event_id"] = event_sequence++;
     hello["timestamp_ms"] = millis();
@@ -525,18 +600,21 @@ void C152BridgeClient::loop() {
       // reconnect path creates a fresh connection and session.start event.
       snprintf(status_line, sizeof(status_line), "正在重连语音服务");
       disconnect_pending = true;
-      Serial.println("BRIDGE_ERROR code=session_start_send action=close_retry");
+      devlog_line("BRIDGE_ERROR code=session_start_send action=close_retry");
     } else {
-      Serial.println("BRIDGE_SESSION_START_SENT");
+      devlog_line("BRIDGE_SESSION_START_SENT");
     }
   }
+
+  log_heartbeat(socket_connected.load());
+  flush_devlog();
 
   if (tx_overflow || rx_protocol_error) {
     const bool uplink_overflow = tx_overflow.exchange(false);
     rx_protocol_error = false;
     snprintf(status_line, sizeof(status_line), "语音数据异常，请重试");
     const char* reason = uplink_overflow ? "uplink_queue_overflow" : "downlink_protocol_error";
-    Serial.printf("BRIDGE_ERROR code=%s\n", reason);
+    DEVLOG("BRIDGE_ERROR code=%s\n", reason);
     interruptTurn(reason);
   }
 
@@ -570,6 +648,13 @@ void C152BridgeClient::loop() {
     ++tx_send_calls;
     tx_send_total_ms += send_duration_ms;
     if (send_duration_ms > tx_send_max_ms) tx_send_max_ms = send_duration_ms;
+    if (millis() - last_tx_report_ms >= 5000) {
+      last_tx_report_ms = millis();
+      DEVLOG("TX frames=%lu calls=%lu send_ms_max=%lu send_ms_last=%lu q_hw=%lu ovf=%lu",
+             static_cast<unsigned long>(tx_sequence), static_cast<unsigned long>(tx_send_calls),
+             static_cast<unsigned long>(tx_send_max_ms), static_cast<unsigned long>(send_duration_ms),
+             static_cast<unsigned long>(tx_queue_high_water), static_cast<unsigned long>(tx_overflow_events));
+    }
     if (!send_ok) {
       turn_active = false;
       continuous_listen = false;
@@ -579,7 +664,7 @@ void C152BridgeClient::loop() {
       disconnect_pending = true;
       error_notice_until_ms.store(millis() + 4000);
       snprintf(status_line, sizeof(status_line), "发送失败，正在重连");
-      Serial.println("BRIDGE_ERROR code=audio_send");
+      devlog_line("BRIDGE_ERROR code=audio_send");
       return;
     }
   }
@@ -609,7 +694,7 @@ void C152BridgeClient::loop() {
         disconnect_pending = true;
         error_notice_until_ms.store(millis() + 4000);
         snprintf(status_line, sizeof(status_line), "发送失败，正在重连");
-        Serial.println("BRIDGE_ERROR code=turn_end_send");
+        devlog_line("BRIDGE_ERROR code=turn_end_send");
       }
     }
   }
@@ -677,11 +762,11 @@ bool C152BridgeClient::startTurn(const char* brain, const char* input_mode) {
     disconnect_pending = true;
     error_notice_until_ms.store(millis() + 4000);
     snprintf(status_line, sizeof(status_line), "发送失败，正在重连");
-    Serial.println("BRIDGE_ERROR code=turn_start_send");
+    devlog_line("BRIDGE_ERROR code=turn_start_send");
     return false;
   }
   snprintf(status_line, sizeof(status_line), "正在听");
-  Serial.printf("BRIDGE_TURN_START turn_id=%s brain=%s input_mode=%s\n", turn_id, brain, input_mode);
+  DEVLOG("BRIDGE_TURN_START turn_id=%s brain=%s input_mode=%s\n", turn_id, brain, input_mode);
   return true;
 }
 
@@ -723,7 +808,7 @@ bool C152BridgeClient::startListening(const char* brain) {
     return false;
   }
   snprintf(status_line, sizeof(status_line), "正在连接语音服务");
-  Serial.printf("BRIDGE_LISTEN_REQUEST stream_id=%s brain=%s mode=continuous\n", turn_id, brain);
+  DEVLOG("BRIDGE_LISTEN_REQUEST stream_id=%s brain=%s mode=continuous\n", turn_id, brain);
   return true;
 }
 
@@ -859,7 +944,7 @@ void C152BridgeClient::interruptTurn(const char* reason) {
   if (session_ready && turn_active &&
       !sendControl("turn.interrupt", 0, 0, 0, 0, 0, reason)) {
     disconnect_pending = true;
-    Serial.println("BRIDGE_ERROR code=turn_interrupt_send");
+    devlog_line("BRIDGE_ERROR code=turn_interrupt_send");
   }
   turn_active = false;
   tts_active = false;
@@ -870,6 +955,8 @@ void C152BridgeClient::interruptTurn(const char* reason) {
 
 void C152BridgeClient::reportPlayback(const char* status) {
   if (!session_ready || status == nullptr) return;
+  DEVLOG("PLAYBACK status=%s turn=%.8s rx_frames=%lu", status, playback_turn_id,
+         static_cast<unsigned long>(rx_audio_frames.load()));
   StaticJsonDocument<320> message;
   message["type"] = "device.playback";
   message["session_id"] = session_id;
@@ -944,7 +1031,9 @@ bool C152BridgeClient::sendControl(const char* type, uint32_t hold_ms,
   }
   String encoded;
   serializeJson(message, encoded);
-  return send_text(encoded);
+  const bool sent = send_text(encoded);
+  DEVLOG("TX_CTRL type=%s ok=%u stm=%.8s", type, sent ? 1 : 0, turn_id);
+  return sent;
 }
 
 void C152BridgeClient::onEvent(uint8_t type, uint8_t* payload, size_t length) {
@@ -953,7 +1042,9 @@ void C152BridgeClient::onEvent(uint8_t type, uint8_t* payload, size_t length) {
     socket_disconnected_at_ms = 0;
     session_ready = false;
     hello_pending = true;
-    Serial.println("BRIDGE_SOCKET_CONNECTED");
+    ++reconnect_count;
+    DEVLOG("BRIDGE_SOCKET_CONNECTED n=%lu rssi=%d heap=%lu", static_cast<unsigned long>(reconnect_count),
+           WiFi.RSSI(), static_cast<unsigned long>(ESP.getFreeHeap()));
     snprintf(status_line, sizeof(status_line), "正在连接语音服务");
   } else if (type == kTransportDisconnected) {
     socket_connected = false;
@@ -968,10 +1059,10 @@ void C152BridgeClient::onEvent(uint8_t type, uint8_t* payload, size_t length) {
     playback_id_valid = false;
     clear_queues();
     snprintf(status_line, sizeof(status_line), "语音连接已断开");
-    Serial.println("BRIDGE_SOCKET_DISCONNECTED");
+    devlog_line("BRIDGE_SOCKET_DISCONNECTED");
   } else if (type == kTransportError) {
     snprintf(status_line, sizeof(status_line), "安全连接失败，正在重试");
-    Serial.println("BRIDGE_SOCKET_ERROR");
+    devlog_line("BRIDGE_SOCKET_ERROR");
   } else if (type == kTransportText) {
     processControl(payload, length);
   } else if (type == kTransportBinary) {
@@ -999,6 +1090,7 @@ void C152BridgeClient::onEvent(uint8_t type, uint8_t* payload, size_t length) {
       memcpy(rx_queue[rx_head], payload + kHeaderBytes, kFrameBytes);
       rx_head = (rx_head + 1) % kRxQueueSlots;
       ++rx_count;
+      ++rx_audio_frames;
       if (rx_count > rx_queue_high_water) rx_queue_high_water = rx_count;
     } else {
       // A short scheduling stall must not cancel an otherwise valid reply.
@@ -1017,6 +1109,11 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
   }
   const char* type = message["type"] | "";
   const char* message_turn = message["turn_id"] | "";
+  if (strcmp(type, "asr.partial") != 0 && strcmp(type, "assistant.text.delta") != 0) {
+    DEVLOG("RX type=%s turn=%.8s stm=%.8s code=%s", type, message_turn,
+           static_cast<const char*>(message["stream_id"] | ""),
+           static_cast<const char*>(message["code"] | static_cast<const char*>(message["reason"] | "")));
+  }
   const bool per_turn = strcmp(type, "asr.partial") == 0 || strcmp(type, "asr.final") == 0 ||
                         strcmp(type, "assistant.text.delta") == 0 || strcmp(type, "assistant.ack") == 0 ||
                         strcmp(type, "tts.start") == 0 || strcmp(type, "tts.end") == 0 ||
@@ -1055,7 +1152,7 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
       }
     }
     snprintf(status_line, sizeof(status_line), "可以说话");
-    Serial.println("BRIDGE_SESSION_READY");
+    DEVLOG("BRIDGE_SESSION_READY sid=%.8s", session_id);
   } else if (strcmp(type, "chat.history.cleared") == 0) {
     text_line[0] = '\0';
     snprintf(status_line, sizeof(status_line), "已清除对话记忆");
@@ -1108,7 +1205,7 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
       snprintf(text_line, sizeof(text_line), "%s", text);
     }
     // Never print transcript or user audio content to the serial log.
-    Serial.printf("BRIDGE_TEXT type=%s\n", type);
+    DEVLOG("BRIDGE_TEXT type=%s\n", type);
     if (strcmp(type, "assistant.text.delta") == 0) {
       snprintf(status_line, sizeof(status_line), "正在回应");
     } else {
@@ -1117,7 +1214,7 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
     }
   } else if (strcmp(type, "assistant.ack") == 0 || strcmp(type, "work.accepted") == 0) {
     snprintf(status_line, sizeof(status_line), "已收到");
-    Serial.printf("BRIDGE_ACK type=%s\n", type);
+    DEVLOG("BRIDGE_ACK type=%s\n", type);
   } else if (strcmp(type, "tts.start") == 0) {
     if (continuous_listen.load()) {
       if (!parse_uuid(message_turn, playback_turn_bytes)) return;
@@ -1129,9 +1226,14 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
       rx_queue_high_water = 0;
       portEXIT_CRITICAL(&queue_mux);
     }
+    rx_audio_frames = 0;
     tts_active = true;
     snprintf(status_line, sizeof(status_line), "正在回应");
   } else if (strcmp(type, "turn.completed") == 0 || strcmp(type, "tts.end") == 0) {
+    if (strcmp(type, "tts.end") == 0) {
+      DEVLOG("TTS_RX frames=%lu drops=%lu q_hw=%lu", static_cast<unsigned long>(rx_audio_frames.load()),
+             static_cast<unsigned long>(rx_drop_events.load()), static_cast<unsigned long>(rx_queue_high_water));
+    }
     tts_active = false;
     if (strcmp(type, "turn.completed") == 0 && !continuous_listen.load()) {
       turn_active = false;
@@ -1194,7 +1296,7 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
       snprintf(status_line, sizeof(status_line), "语音通信异常，请重试");
     }
     error_notice_until_ms.store(millis() + 4000);
-    Serial.printf("BRIDGE_ERROR code=%s\n", code[0] ? code : "unspecified");
+    DEVLOG("BRIDGE_ERROR code=%s\n", code[0] ? code : "unspecified");
   } else if (strcmp(type, "turn.cancelled") == 0) {
     if (message_turn[0] == '\0' || strcmp(message_turn, turn_id) != 0 || !turn_active) return;
     turn_active = false;
