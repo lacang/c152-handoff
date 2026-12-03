@@ -31,13 +31,19 @@ class FakeDoubao:
         self.q = asyncio.Queue()
         self.start_instructions = None
         self.updates = []
+        self.update_tools = []
+        self.tool_outputs = []
+        self.start_tools = None
         self.interrupts = 0
         self.spoken = []
 
     async def connect(self): pass
-    async def start(self, mode, instructions=None):
+    async def start(self, mode, instructions=None, tools=None):
+        self.start_tools = tools
         self.start_instructions = instructions if instructions is not None else build_instructions(mode, False)
-    async def update_instructions(self, text): self.updates.append(text)
+    async def update_instructions(self, text, tools=None):
+        self.updates.append(text); self.update_tools.append(tools)
+    async def send_tool_outputs(self, outputs): self.tool_outputs.append(outputs)
     async def send(self, kind, **f): pass
     async def send_audio(self, pcm): pass
     async def receive(self, continuous=False): return await self.q.get()
@@ -225,6 +231,74 @@ class CompanionE2E(unittest.IsolatedAsyncioTestCase):
         await self.fake.q.put({"type": "response.output_audio.delta", "delta": DELTA})  # native answer to cancel
         await d.wait(lambda: len(self.fake.updates) >= 1, what="update after spoken switch")
         self.assertIn("语音输入输出层", self.fake.updates[-1])
+        await self.close()
+
+    async def call(self, *calls):
+        await self.fake.q.put({"type": "response.function_call_arguments.done", "items": [
+            {"call_id": cid, "name": name, "arguments": json.dumps(args)} for cid, name, args in calls]})
+
+    async def test_tools_declared_and_cleared_on_switch(self):
+        d = await self.open()
+        names = [t["name"] for t in self.fake.start_tools]
+        self.assertEqual(names, ["delegate_to_hermes", "delegate_to_feiyu", "get_time", "get_weather"])
+        self.assertIn("delegate_to_hermes", self.fake.start_instructions)
+        await d.send(type="mode.set", session_id=d.sid, mode="hermes")
+        await d.wait(lambda: self.fake.update_tools, what="update")
+        self.assertEqual(self.fake.update_tools[-1], [])
+        await d.send(type="mode.set", session_id=d.sid, mode="companion")
+        await d.wait(lambda: len(self.fake.update_tools) >= 2, what="update2")
+        self.assertEqual(len(self.fake.update_tools[-1]), 4)
+        await self.close()
+
+    async def test_tool_calls_roundtrip(self):
+        d = await self.open()
+        await self.fake.say("帮我查一下私密的东西")
+        await self.fake.q.put({"type": "response.output_text.delta", "delta": "好，我让Hermes去办，稍等"})
+        await self.fake.q.put({"type": "response.output_audio.delta", "delta": DELTA})
+        await self.call(("c1", "delegate_to_hermes", {"task": "调研一下ABC"}), ("c2", "get_time", {}),
+                        ("c3", "nope", {}))
+        await self.fake.q.put({"type": "response.done"})
+        await d.wait(lambda: self.fake.tool_outputs, what="tool outputs")
+        out = dict(self.fake.tool_outputs[0])
+        self.assertEqual(set(out), {"c1", "c2", "c3"})
+        self.assertEqual(json.loads(out["c1"])["result"], BRAIN_REPLY)
+        self.assertTrue(json.loads(out["c2"])["ok"])
+        self.assertFalse(json.loads(out["c3"])["ok"])
+        self.assertEqual(FakeChat.calls, 1)
+        # turn stayed open; the follow-up reply completes in the same turn
+        self.assertNotIn("turn.completed", d.types())
+        await self.fake.native_reply(2, text="Hermes说结果是这样")
+        await d.wait(lambda: "turn.completed" in d.types(), what="turn.completed")
+        self.assertEqual(len({m.get("turn_id") for m in d.msgs if m["type"] in ("tts.start", "turn.completed")}), 1)
+        await self.close()
+        text = "\n".join(self.records)
+        self.assertRegex(text, r"ev=tool .*name=delegate_to_hermes ok=1")
+        self.assertRegex(text, r"ev=tool .*name=get_time ok=1")
+        self.assertRegex(text, r"ev=tool .*name=unknown ok=0")
+        for leak in (BRAIN_REPLY, "调研一下ABC", "私密", "Hermes说结果"):
+            self.assertNotIn(leak, text)
+
+    async def test_tool_timeout_is_graceful(self):
+        from c152_bridge import tools
+        class Slow:
+            async def stream(self, h, m, i):
+                await asyncio.sleep(30); yield "x"
+        tools._timeout, saved = (lambda: 0.3), tools._timeout
+        try:
+            ok, text = await tools.ToolRunner({"hermes": Slow()}).run("delegate_to_hermes", {"task": "t"})
+            self.assertFalse(ok); self.assertEqual(json.loads(text)["error"], "timeout")
+            ok, text = await tools.ToolRunner({}).run("delegate_to_feiyu", {"task": "t"})
+            self.assertFalse(ok); self.assertEqual(json.loads(text)["error"], "brain_unavailable")
+        finally:
+            tools._timeout = saved
+
+    async def test_tool_ignored_outside_companion(self):
+        d = await self.open()
+        await d.send(type="mode.set", session_id=d.sid, mode="hermes")
+        await d.wait(lambda: self.fake.updates, what="update")
+        await self.call(("c9", "get_time", {}))
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.fake.tool_outputs, [])
         await self.close()
 
     def test_instructions(self):

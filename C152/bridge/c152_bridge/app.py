@@ -32,6 +32,7 @@ from .providers import (
     ProviderRequestError,
 )
 from .doubao_voice import DoubaoDuplex, DoubaoRealtimeError, build_instructions
+from .tools import TOOL_NAMES, TOOL_SPECS, ToolRunner, parse_args, tools_enabled
 from . import obs
 
 LOG = logging.getLogger("c152_bridge")
@@ -360,6 +361,7 @@ class BridgeSession:
         self.ws = ws
         self.device_id = device_id
         self.chats = chats
+        self.tool_runner = ToolRunner(chats, self.record_exchange)
         self.session_id = str(uuid.uuid4())
         self.turn: Turn | None = None
         self.listen_stream: ListenStream | None = None
@@ -375,10 +377,17 @@ class BridgeSession:
     def wants_e2e(self, mode: str) -> bool:
         return mode in E2E_MODES and _e2e_enabled()
 
+    def tools_for(self, mode: str):
+        """Seeduplex tool list: full list for companion e2e, [] to clear on other brains,
+        None when tools are switched off (C152_COMPANION_TOOLS=0)."""
+        if not tools_enabled():
+            return None
+        return list(TOOL_SPECS) if self.wants_e2e(mode) else []
+
     def instructions_for(self, mode: str) -> str:
         e2e = self.wants_e2e(mode)
         history = self.histories.get((mode, mode), []) if e2e else None
-        return build_instructions(mode, e2e, history)
+        return build_instructions(mode, e2e, history, tools=e2e and tools_enabled())
 
     async def notify_mode_changed(self) -> None:
         """A brain switch while a continuous listener is open: re-apply instructions."""
@@ -1243,6 +1252,7 @@ class BridgeSession:
         e2e_q: asyncio.Queue = asyncio.Queue()
         applied = {"mode": self.mode}
         e2e_task: asyncio.Task | None = None
+        tool_tasks: set[asyncio.Task] = set()
 
         def native_ok() -> bool:
             return (self.wants_e2e(applied["mode"]) and brain_turn is None
@@ -1335,9 +1345,45 @@ class BridgeSession:
                     await self.send_json("tts.cancelled", cancelled, reason="mode_switch")
             else:
                 e2e["cancelling"] = False
-            await voice.update_instructions(self.instructions_for(new))
+            await voice.update_instructions(self.instructions_for(new), self.tools_for(new))
             obs.ev("e2e_instructions", sid=self.session_id, stm=stream.stream_id, mode=new,
                    e2e=1 if now else 0)
+
+        async def run_tool_calls(calls: list[dict]) -> None:
+            async def one(item: dict) -> tuple[str, str]:
+                call_id = str(item.get("call_id", ""))
+                name = str(item.get("name", ""))
+                t0 = time.monotonic()
+                if name in TOOL_NAMES:
+                    ok, text = await self.tool_runner.run(name, parse_args(item.get("arguments")))
+                else:
+                    ok, text = False, json.dumps({"ok": False, "error": "unknown_tool"})
+                obs.ev("tool", sid=self.session_id, stm=stream.stream_id,
+                       name=name if name in TOOL_NAMES else "unknown", ok=1 if ok else 0,
+                       ms=(time.monotonic() - t0) * 1000, chars=len(text))
+                return call_id, text
+
+            sent = False
+            try:
+                outputs = [o for o in await asyncio.gather(*(one(c) for c in calls)) if o[0]]
+                if outputs and self.wants_e2e(applied["mode"]):
+                    await voice.send_tool_outputs(outputs)
+                    sent = True
+                else:
+                    obs.ev("tool_dropped", sid=self.session_id, stm=stream.stream_id, mode=applied["mode"])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                obs.ev("tool_error", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__)
+            finally:
+                e2e["tool_pending"] = max(0, e2e.get("tool_pending", 1) - 1)
+                if not sent and e2e["tool_pending"] == 0 and e2e["turn"] and not e2e["resp_open"]:
+                    # result could not be delivered: do not leave the device waiting
+                    stale = e2e["turn"]
+                    e2e_q.put_nowait(("end", stale, e2e["text"], e2e["gen"]))
+                    e2e["turn"] = ""
+                    e2e["text"] = ""
+                    e2e["user"] = ""
 
         async def start_ready_speech() -> None:
             nonlocal brain_ready, provider_output_active, output_turn_id
@@ -1440,7 +1486,8 @@ class BridgeSession:
             await voice.connect()
             obs.ev("listen_voice_connected", sid=self.session_id, stm=stream.stream_id,
                    connect_ms=(time.monotonic() - _obs_conn_t0) * 1000, provider_log=voice.log_id)
-            await voice.start(self.mode, self.instructions_for(self.mode))
+            await voice.start(self.mode, self.instructions_for(self.mode),
+                              (self.tools_for(self.mode) or None))
             obs.ev("e2e_instructions", sid=self.session_id, stm=stream.stream_id, mode=self.mode,
                    e2e=1 if self.wants_e2e(self.mode) else 0)
             stream.mode_hook = apply_mode_change
@@ -1554,6 +1601,8 @@ class BridgeSession:
                         # Companion end-to-end: Seeduplex answers natively; just relay.
                         e2e["turn"] = utterance_id
                         e2e["user"] = transcript
+                        e2e["last_user"] = transcript
+                        e2e.pop("tool_user", None)
                         e2e["text"] = ""
                         e2e["cancelling"] = False
                         self.rounds.set_route(utterance_id, "e2e")
@@ -1593,6 +1642,18 @@ class BridgeSession:
                                    mode=turn.mode, ms=(time.monotonic() - _obs_b0) * 1000, chars=len(_answer))
                             return _answer
                         brain_task = asyncio.create_task(generate(), name=f"brain:{utterance_id}")
+                elif (kind == "response.function_call_arguments.done" and tools_enabled()
+                      and self.wants_e2e(applied["mode"])):
+                    try:
+                        calls = _function_calls(event)
+                    except TurnProtocolError:
+                        calls = []
+                    if calls:
+                        e2e["tool_user"] = e2e.get("last_user", "")
+                        e2e["tool_pending"] = e2e.get("tool_pending", 0) + 1
+                        task = asyncio.create_task(run_tool_calls(calls), name="c152-tools")
+                        tool_tasks.add(task)
+                        task.add_done_callback(tool_tasks.discard)
                 elif native_ok() and kind.startswith("response."):
                     # Companion end-to-end: relay Seeduplex's own reply to the device.
                     if kind == "response.canceled":
@@ -1601,6 +1662,10 @@ class BridgeSession:
                     elif kind == "response.done":
                         if e2e["cancelling"]:
                             e2e["cancelling"] = False
+                        elif e2e["turn"] and e2e.get("tool_pending", 0) > 0:
+                            # a tool call is in flight: keep the turn open; the reply
+                            # that uses the tool result continues in the same turn
+                            pass
                         elif e2e["turn"]:
                             done_turn = e2e["turn"]
                             if e2e_pcm:
@@ -1618,7 +1683,7 @@ class BridgeSession:
                     elif kind.startswith("response.output_") and not e2e["cancelling"]:
                         if not e2e["turn"]:
                             e2e["turn"] = str(uuid.uuid4())
-                            e2e["user"] = ""
+                            e2e["user"] = e2e.pop("tool_user", "")
                             e2e["text"] = ""
                         e2e["resp_open"] = True
                         if kind == "response.output_audio.delta":
@@ -1729,6 +1794,9 @@ class BridgeSession:
                     upload_task.cancel()
                 await asyncio.gather(upload_task, return_exceptions=True)
             stream.mode_hook = None
+            for t in list(tool_tasks):
+                t.cancel()
+            await asyncio.gather(*tool_tasks, return_exceptions=True)
             if e2e_task is not None:
                 e2e_task.cancel()
                 await asyncio.gather(e2e_task, return_exceptions=True)

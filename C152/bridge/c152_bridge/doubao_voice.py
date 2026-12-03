@@ -29,24 +29,38 @@ PIPELINE_INSTRUCTIONS = (
 
 # Seeduplex answers by itself (end-to-end) as the 日常陪伴 companion. The persona
 # mirrors the companion system prompt used by the text brain in providers.py.
-COMPANION_E2E_INSTRUCTIONS = (
+COMPANION_BASE = (
     "你是 C152 设备上的日常陪伴助手，用自然、温暖、口语化的中文聊天。"
     "每次回答控制在一到三句话、不超过六十个字，不要列清单，不要长篇大论；"
     "只有用户明确要求详细讲解时才多说几句。"
     "回答时可先用简短自然的话承接用户，例如“嗯”或“好”，不要每轮机械重复。"
     "用户说话时不要抢话；等本轮语音结束后再回答。"
     "如果上一条回答被用户打断，请承接已经说出的部分继续，不要从头重复。"
+)
+COMPANION_NO_TOOLS_TAIL = (
     "你只负责聊天、关系上下文和陪伴；不要替用户分配、创建或声称已提交工作任务。"
     "如果用户要求执行工作，坦率说明当前在陪伴模式，并建议用户说“切到大肥鱼”或“切到hermes”；"
     "不得暗示已经转交、后台运行或取得任务进度。"
 )
+COMPANION_TOOLS_TAIL = (
+    "你有工具，像一个能办事的超级助理。"
+    "用户问现在几点、几号、星期几：调用 get_time。问天气：调用 get_weather，没说城市默认北京。"
+    "需要查资料、调研分析、写作总结、联网、操作软件或文件、执行任何真正要去做的任务：调用 delegate_to_hermes，"
+    "把用户的需求和背景完整写进 task。用户点名大肥鱼，或属于大肥鱼的日常助理事务：调用 delegate_to_feiyu。"
+    "调用 delegate 工具之前，先用一句很短的话告诉用户你在转交，例如“好，我让Hermes去办，稍等”。"
+    "拿到结果后，用一两句口语转述要点，不要念链接、代码或长数字。"
+    "工具返回 ok 为 false 时，如实告诉用户没办成并给出建议，不要编造结果；没有拿到工具结果前，不要声称已经完成。"
+    "简单聊天和情绪陪伴自己直接回答，不要调用工具。"
+)
+COMPANION_E2E_INSTRUCTIONS = COMPANION_BASE + COMPANION_NO_TOOLS_TAIL
 
 
-def build_instructions(mode: str, e2e: bool, history: list[dict[str, str]] | None = None) -> str:
+def build_instructions(mode: str, e2e: bool, history: list[dict[str, str]] | None = None,
+                       tools: bool = False) -> str:
     """Session instructions for the current brain; ``e2e`` selects native answering."""
     if not e2e:
         return f"{PIPELINE_INSTRUCTIONS}当前对话模式为 {mode}。"
-    text = COMPANION_E2E_INSTRUCTIONS
+    text = COMPANION_BASE + (COMPANION_TOOLS_TAIL if tools else COMPANION_NO_TOOLS_TAIL)
     lines: list[str] = []
     for item in (history or [])[-6:]:
         role = "用户" if item.get("role") == "user" else "你"
@@ -55,7 +69,7 @@ def build_instructions(mode: str, e2e: bool, history: list[dict[str, str]] | Non
             lines.append(f"{role}：{content}")
     if lines:
         text += "近期对话（仅用于承接，不要复述）：" + " / ".join(lines)
-    return text[:3000]
+    return text[:3500]
 
 
 class DoubaoRealtimeError(RuntimeError):
@@ -168,8 +182,8 @@ class DoubaoDuplex:
             return self.pending_events.popleft()
         return await self._receive_wire()
 
-    def _session_body(self, instructions: str) -> dict[str, Any]:
-        return {
+    def _session_body(self, instructions: str, tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        body = {
             "model": self.model,
             "instructions": instructions,
             "audio": {
@@ -182,14 +196,18 @@ class DoubaoDuplex:
                 },
             },
         }
+        if tools is not None:
+            body["tools"] = tools  # session.update replaces the whole tool list
+        return body
 
-    async def start(self, mode: str, instructions: str | None = None) -> None:
+    async def start(self, mode: str, instructions: str | None = None,
+                    tools: list[dict[str, Any]] | None = None) -> None:
         self.phase = "session_create"
         if instructions is None:
             instructions = build_instructions(mode, False)
         await self.send(
             "session.create",
-            session=self._session_body(instructions),
+            session=self._session_body(instructions, tools),
             extension={"asr": {}, "tts": {}, "dialog": {}},
         )
         while True:
@@ -198,9 +216,9 @@ class DoubaoDuplex:
                 self.phase = "audio_upload"
                 break
 
-    async def update_instructions(self, instructions: str) -> None:
-        """Change persona/answering policy mid-session (brain switch)."""
-        await self.send("session.update", session=self._session_body(instructions))
+    async def update_instructions(self, instructions: str, tools: list[dict[str, Any]] | None = None) -> None:
+        """Change persona/answering policy (and tools) mid-session (brain switch)."""
+        await self.send("session.update", session=self._session_body(instructions, tools))
 
     async def send_audio(self, pcm20ms: bytes) -> None:
         # Seeduplex requires 20 ms / 640-byte frames at 16 kHz, paced in real time.
@@ -209,6 +227,17 @@ class DoubaoDuplex:
 
     async def send_tool_result(self, call_id: str, text: str) -> None:
         await self.send_tool_results([call_id], text)
+
+    async def send_tool_outputs(self, outputs: list[tuple[str, str]]) -> None:
+        """Return every parallel call's own result in one conversation.item.create."""
+        await self.send(
+            "conversation.item.create",
+            items=[{
+                "call_id": call_id,
+                "role": "tool",
+                "content": [{"type": "input_text", "text": text[:12000]}],
+            } for call_id, text in outputs],
+        )
 
     async def send_tool_results(self, call_ids: list[str], text: str) -> None:
         await self.send(
