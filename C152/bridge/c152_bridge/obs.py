@@ -146,6 +146,9 @@ class Rounds:
             self.rounds[rid] = r
         return r
 
+    def set_route(self, rid: str, route: str) -> None:
+        self._r(rid)["route"] = route
+
     def mark(self, rid: str, name: str, now: float | None = None) -> None:
         r = self._r(rid)
         r["marks"].setdefault(name, time.monotonic() if now is None else now)
@@ -212,7 +215,7 @@ class Rounds:
             self.ok += 1
         ev(
             "round_summary", sid=self.sid, stm=r.get("stm"), rid=rid,
-            result=result_out, at=at, code=code or None,
+            result=result_out, at=at, code=code or None, route=r.get("route", "pipeline"),
             speech_to_asr_ms=ms("speech", "asr"), brain_ms=ms("asr", "brain"),
             tts_first_ms=ms("brain", "tts_first"), tts_play_ms=ms("tts_first", "tts_end"),
             total_ms=(now - t0) * 1000,

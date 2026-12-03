@@ -31,7 +31,7 @@ from .providers import (
     ProviderNotConfigured,
     ProviderRequestError,
 )
-from .doubao_voice import DoubaoDuplex, DoubaoRealtimeError
+from .doubao_voice import DoubaoDuplex, DoubaoRealtimeError, build_instructions
 from . import obs
 
 LOG = logging.getLogger("c152_bridge")
@@ -55,6 +55,15 @@ MAX_TEXT = 32_768
 QUEUE_FRAMES = 64
 UPLOAD_DRAIN_TIMEOUT_SECONDS = 5.0
 MAX_INPUT_BATCH_FRAMES = 16
+# Companion (日常陪伴) is answered natively by Seeduplex (end-to-end); feiyu/hermes keep
+# ASR -> brain -> speak_text. Set C152_COMPANION_E2E=0 to fall back to the pipeline.
+E2E_MODES = frozenset({"companion"})
+
+
+def _e2e_enabled() -> bool:
+    return os.environ.get("C152_COMPANION_E2E", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 CHAT_LABELS = {"companion": "日常陪伴", "feiyu": "大肥鱼", "hermes": "Hermes"}
 CHAT_COMMANDS = {
     "切到日常陪伴": "companion",
@@ -343,6 +352,7 @@ class ListenStream:
     ended: bool = False
     sequence: int = 0
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
+    mode_hook: object | None = None  # async callable set by run_continuous; called on brain switch
 
 
 class BridgeSession:
@@ -361,6 +371,24 @@ class BridgeSession:
         self.send_lock = asyncio.Lock()
         self.rounds = obs.Rounds(self.session_id)
         self.opened_at = time.monotonic()
+
+    def wants_e2e(self, mode: str) -> bool:
+        return mode in E2E_MODES and _e2e_enabled()
+
+    def instructions_for(self, mode: str) -> str:
+        e2e = self.wants_e2e(mode)
+        history = self.histories.get((mode, mode), []) if e2e else None
+        return build_instructions(mode, e2e, history)
+
+    async def notify_mode_changed(self) -> None:
+        """A brain switch while a continuous listener is open: re-apply instructions."""
+        stream = self.listen_stream
+        hook = getattr(stream, "mode_hook", None) if stream is not None else None
+        if hook is not None:
+            try:
+                await hook()
+            except Exception as exc:  # never let a logging/aux path break mode.set
+                obs.ev("e2e_mode_error", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__)
 
     def conversation_id_for(self, mode: str) -> str:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"c152:{self.device_id}:{mode}"))
@@ -564,6 +592,7 @@ class BridgeSession:
                 active_turn.mode = mode
                 active_turn.conversation_id = self.conversation_id_for(mode)
             await self.send_json("mode.updated", mode=mode, conversation_id=self.conversation_id_for(mode))
+            await self.notify_mode_changed()
         elif kind == "chat.history.clear":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -580,6 +609,7 @@ class BridgeSession:
             else:
                 self.mode = model
                 await self.send_json("mode.updated", mode=model, conversation_id=self.conversation_id_for(model))
+                await self.notify_mode_changed()
         elif kind == "turn.start":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -1206,6 +1236,108 @@ class BridgeSession:
         pcm_buffer = bytearray()
         tts_started = False
         transcript_parts: list[str] = []
+        # --- companion end-to-end (Seeduplex answers natively) state ---
+        e2e = {"turn": "", "user": "", "text": "", "playing": "", "gen": 0,
+               "resp_open": False, "cancelling": False, "frames_q": 0}
+        e2e_pcm = bytearray()
+        e2e_q: asyncio.Queue = asyncio.Queue()
+        applied = {"mode": self.mode}
+        e2e_task: asyncio.Task | None = None
+
+        def native_ok() -> bool:
+            return (self.wants_e2e(applied["mode"]) and brain_turn is None
+                    and not provider_output_active and not awaiting_cancel)
+
+        async def e2e_sender() -> None:
+            """Paces native reply audio to the device in real time, off the event loop,
+            so a barge-in (speech_started) is handled immediately, not after the reply."""
+            cur_tid, seq, started = "", 0, False
+            try:
+                while True:
+                    item = await e2e_q.get()
+                    if item[0] == "frame":
+                        _, tid, frame, gen = item
+                        if gen != e2e["gen"]:
+                            continue
+                        if tid != cur_tid:
+                            cur_tid, seq, started = tid, 0, False
+                        if not started:
+                            await self.send_json(
+                                "tts.start", tid, codec="pcm_s16le", sample_rate=RATE,
+                                channels=1, frame_ms=FRAME_MS,
+                            )
+                            started = True
+                        packet = _audio_header(2, tid, seq) + frame
+                        seq += 1
+                        async with self.send_lock:
+                            await self.ws.send(packet)
+                        await asyncio.sleep(FRAME_MS / 1000)
+                    elif item[0] == "end":
+                        _, tid, text, gen = item
+                        if gen != e2e["gen"]:
+                            continue
+                        if started and cur_tid == tid:
+                            obs.ev("tts_done", sid=self.session_id, stm=stream.stream_id, rid=tid,
+                                   frames=seq, audio_ms=seq * FRAME_MS, route="e2e")
+                            await self.send_json("tts.end", tid)
+                        else:
+                            obs.ev("tts_silent", sid=self.session_id, stm=stream.stream_id, rid=tid, route="e2e")
+                        await self.send_json("turn.completed", tid, text=text)
+                        if e2e["playing"] == tid:
+                            e2e["playing"] = ""
+                        cur_tid, seq, started = "", 0, False
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                obs.ev("e2e_sender_error", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__)
+
+        def e2e_enqueue_pcm(raw24: bytes) -> None:
+            tid = e2e["turn"]
+            e2e_pcm.extend(_pcm24k_to_16k(raw24))
+            while len(e2e_pcm) >= PCM_BYTES:
+                frame = bytes(e2e_pcm[:PCM_BYTES])
+                del e2e_pcm[:PCM_BYTES]
+                e2e["playing"] = tid
+                e2e_q.put_nowait(("frame", tid, frame, e2e["gen"]))
+
+        def e2e_flush() -> str:
+            """Drop queued native audio; return the turn id that was playing/pending."""
+            e2e["gen"] += 1
+            while not e2e_q.empty():
+                try:
+                    e2e_q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            e2e_pcm.clear()
+            tid = e2e["playing"]
+            e2e["playing"] = ""
+            return tid
+
+        async def apply_mode_change() -> None:
+            new = self.mode
+            old = applied["mode"]
+            if new == old:
+                return
+            applied["mode"] = new
+            was, now = self.wants_e2e(old), self.wants_e2e(new)
+            obs.ev("e2e_switch", sid=self.session_id, stm=stream.stream_id,
+                   from_mode=old, to_mode=new, e2e=1 if now else 0)
+            if was:
+                pending = e2e["turn"]
+                tid = e2e_flush()
+                if e2e["resp_open"]:
+                    e2e["cancelling"] = True
+                    await voice.interrupt()
+                e2e["turn"] = ""
+                e2e["text"] = ""
+                e2e["resp_open"] = False
+                for cancelled in {t for t in (tid, pending) if t}:
+                    await self.send_json("tts.cancelled", cancelled, reason="mode_switch")
+            else:
+                e2e["cancelling"] = False
+            await voice.update_instructions(self.instructions_for(new))
+            obs.ev("e2e_instructions", sid=self.session_id, stm=stream.stream_id, mode=new,
+                   e2e=1 if now else 0)
 
         async def start_ready_speech() -> None:
             nonlocal brain_ready, provider_output_active, output_turn_id
@@ -1308,22 +1440,31 @@ class BridgeSession:
             await voice.connect()
             obs.ev("listen_voice_connected", sid=self.session_id, stm=stream.stream_id,
                    connect_ms=(time.monotonic() - _obs_conn_t0) * 1000, provider_log=voice.log_id)
-            await voice.start(self.mode)
+            await voice.start(self.mode, self.instructions_for(self.mode))
+            obs.ev("e2e_instructions", sid=self.session_id, stm=stream.stream_id, mode=self.mode,
+                   e2e=1 if self.wants_e2e(self.mode) else 0)
+            stream.mode_hook = apply_mode_change
+            e2e_task = asyncio.create_task(e2e_sender(), name=f"e2e-sender:{stream.stream_id}")
             upload_task = asyncio.create_task(
                 upload_continuous_audio(), name=f"doubao-listen-uplink:{stream.stream_id}"
             )
             await self.send_json(
                 "listen.ready", stream_id=stream.stream_id, mode=self.mode,
                 provider="doubao_seeduplex", continuous=True,
+                voice_route="e2e" if self.wants_e2e(self.mode) else "pipeline",
             )
             while not stream.cancelled.is_set():
+                if self.mode != applied["mode"]:
+                    await apply_mode_change()
                 if upload_task is not None and upload_task.done():
                     await upload_task
                     upload_task = None
                     drain_deadline = asyncio.get_running_loop().time() + 4.0
                 if (stream.ended and upload_task is None and drain_deadline and
                         asyncio.get_running_loop().time() >= drain_deadline and
-                        brain_task is None and not provider_output_active):
+                        brain_task is None and not provider_output_active and
+                        not ((e2e["turn"] or e2e["playing"]) and
+                             asyncio.get_running_loop().time() < drain_deadline + 20.0)):
                     break
                 receive_timeout = 0.5 if stream.ended and upload_task is None else None
                 receive_task = asyncio.create_task(voice.receive(continuous=True))
@@ -1359,8 +1500,10 @@ class BridgeSession:
                     obs.ev("speech_stop", sid=self.session_id, stm=stream.stream_id)
                 if kind == "input_audio_buffer.speech_started":
                     self.rounds.speech_started()
+                    e2e_busy = bool(e2e["turn"] or e2e["playing"])
                     obs.ev("speech_start", sid=self.session_id, stm=stream.stream_id,
-                           barge_in=1 if (provider_output_active or native_response_active) else 0)
+                           barge_in=1 if (provider_output_active or native_response_active or e2e_busy) else 0,
+                           route="e2e" if e2e_busy else None)
                     transcript_parts.clear()
                     if brain_task is not None and not brain_task.done():
                         brain_task.cancel()
@@ -1379,6 +1522,17 @@ class BridgeSession:
                         await voice.interrupt()
                         if cancelled_turn:
                             await self.send_json("tts.cancelled", cancelled_turn, reason="user_speech")
+                    if e2e_busy:
+                        pending_turn = e2e["turn"]
+                        playing_turn = e2e_flush()
+                        if e2e["resp_open"]:
+                            e2e["cancelling"] = True
+                            await voice.interrupt()
+                        e2e["turn"] = ""
+                        e2e["text"] = ""
+                        e2e["resp_open"] = False
+                        for cancelled in {t for t in (playing_turn, pending_turn) if t}:
+                            await self.send_json("tts.cancelled", cancelled, reason="user_speech")
                 elif kind == "conversation.item.input_audio_transcription.delta":
                     delta = event.get("delta", "")
                     if isinstance(delta, str) and delta:
@@ -1391,41 +1545,94 @@ class BridgeSession:
                     mode = self.mode
                     utterance_id = str(uuid.uuid4())
                     obs.ev("asr_result", sid=self.session_id, stm=stream.stream_id, rid=utterance_id,
-                           chars=len(transcript), mode=mode)
-                    brain_turn = Turn(
-                        turn_id=utterance_id,
-                        input_mode="ptt",
-                        mode=mode,
-                        conversation_id=self.conversation_id_for(mode),
-                        final_text=transcript,
-                    )
-                    transcript_parts = [transcript]
-                    await self.send_json("asr.final", utterance_id, text=transcript)
-                    brain_result = ""
-                    brain_ready = False
-                    if native_response_active and not awaiting_cancel:
-                        awaiting_cancel = True
-                        await voice.interrupt()
-                    async def generate(turn: Turn = brain_turn) -> str:
-                        command = turn.final_text.rstrip("。！？.!? ").replace(" ", "").lower()
-                        selection = CHAT_COMMANDS.get(command)
-                        if selection is not None:
-                            if selection in self.chats:
-                                self.mode = selection
-                                await self.send_json(
-                                    "mode.updated", mode=selection,
-                                    conversation_id=self.conversation_id_for(selection),
-                                )
-                                return f"好，切到{CHAT_LABELS[selection]}了。"
-                            return f"{CHAT_LABELS[selection]}当前未配置。"
-                        if turn.mode not in self.chats:
-                            raise ProviderNotConfigured("selected chat brain is unavailable")
-                        _obs_b0 = time.monotonic()
-                        _answer = await self.brain_answer(turn, turn.mode)
-                        obs.ev("brain_done", sid=self.session_id, stm=stream.stream_id, rid=turn.turn_id,
-                               mode=turn.mode, ms=(time.monotonic() - _obs_b0) * 1000, chars=len(_answer))
-                        return _answer
-                    brain_task = asyncio.create_task(generate(), name=f"brain:{utterance_id}")
+                           chars=len(transcript), mode=mode,
+                           route="e2e" if (self.wants_e2e(applied["mode"]) and
+                                           CHAT_COMMANDS.get(transcript.rstrip("。！？.!? ").replace(" ", "").lower()) is None)
+                           else "pipeline")
+                    _cmd = transcript.rstrip("。！？.!? ").replace(" ", "").lower()
+                    if self.wants_e2e(applied["mode"]) and CHAT_COMMANDS.get(_cmd) is None:
+                        # Companion end-to-end: Seeduplex answers natively; just relay.
+                        e2e["turn"] = utterance_id
+                        e2e["user"] = transcript
+                        e2e["text"] = ""
+                        e2e["cancelling"] = False
+                        self.rounds.set_route(utterance_id, "e2e")
+                        await self.send_json("asr.final", utterance_id, text=transcript)
+                    else:
+                        brain_turn = Turn(
+                            turn_id=utterance_id,
+                            input_mode="ptt",
+                            mode=mode,
+                            conversation_id=self.conversation_id_for(mode),
+                            final_text=transcript,
+                        )
+                        transcript_parts = [transcript]
+                        await self.send_json("asr.final", utterance_id, text=transcript)
+                        brain_result = ""
+                        brain_ready = False
+                        if native_response_active and not awaiting_cancel:
+                            awaiting_cancel = True
+                            await voice.interrupt()
+                        async def generate(turn: Turn = brain_turn) -> str:
+                            command = turn.final_text.rstrip("。！？.!? ").replace(" ", "").lower()
+                            selection = CHAT_COMMANDS.get(command)
+                            if selection is not None:
+                                if selection in self.chats:
+                                    self.mode = selection
+                                    await self.send_json(
+                                        "mode.updated", mode=selection,
+                                        conversation_id=self.conversation_id_for(selection),
+                                    )
+                                    return f"好，切到{CHAT_LABELS[selection]}了。"
+                                return f"{CHAT_LABELS[selection]}当前未配置。"
+                            if turn.mode not in self.chats:
+                                raise ProviderNotConfigured("selected chat brain is unavailable")
+                            _obs_b0 = time.monotonic()
+                            _answer = await self.brain_answer(turn, turn.mode)
+                            obs.ev("brain_done", sid=self.session_id, stm=stream.stream_id, rid=turn.turn_id,
+                                   mode=turn.mode, ms=(time.monotonic() - _obs_b0) * 1000, chars=len(_answer))
+                            return _answer
+                        brain_task = asyncio.create_task(generate(), name=f"brain:{utterance_id}")
+                elif native_ok() and kind.startswith("response."):
+                    # Companion end-to-end: relay Seeduplex's own reply to the device.
+                    if kind == "response.canceled":
+                        e2e["cancelling"] = False
+                        e2e["resp_open"] = False
+                    elif kind == "response.done":
+                        if e2e["cancelling"]:
+                            e2e["cancelling"] = False
+                        elif e2e["turn"]:
+                            done_turn = e2e["turn"]
+                            if e2e_pcm:
+                                padded = bytes(e2e_pcm) + bytes(PCM_BYTES - len(e2e_pcm))
+                                e2e_pcm.clear()
+                                e2e["playing"] = done_turn
+                                e2e_q.put_nowait(("frame", done_turn, padded[:PCM_BYTES], e2e["gen"]))
+                            e2e_q.put_nowait(("end", done_turn, e2e["text"], e2e["gen"]))
+                            if e2e["user"]:
+                                self.record_exchange(applied["mode"], e2e["user"], e2e["text"])
+                            e2e["turn"] = ""
+                            e2e["text"] = ""
+                            e2e["user"] = ""
+                        e2e["resp_open"] = False
+                    elif kind.startswith("response.output_") and not e2e["cancelling"]:
+                        if not e2e["turn"]:
+                            e2e["turn"] = str(uuid.uuid4())
+                            e2e["user"] = ""
+                            e2e["text"] = ""
+                        e2e["resp_open"] = True
+                        if kind == "response.output_audio.delta":
+                            encoded = event.get("delta", "")
+                            if isinstance(encoded, str):
+                                try:
+                                    e2e_enqueue_pcm(base64.b64decode(encoded, validate=True))
+                                except (ValueError, binascii.Error) as exc:
+                                    raise TurnProtocolError("e2e_tts_audio_invalid") from exc
+                        elif kind == "response.output_text.delta":
+                            delta = event.get("delta", "")
+                            if isinstance(delta, str) and delta:
+                                e2e["text"] = (e2e["text"] + delta)[-4000:]
+                                await self.send_json("assistant.text.delta", e2e["turn"], text=e2e["text"])
                 elif kind == "response.canceled":
                     awaiting_cancel = False
                     native_response_active = False
@@ -1521,6 +1728,10 @@ class BridgeSession:
                 if not upload_task.done():
                     upload_task.cancel()
                 await asyncio.gather(upload_task, return_exceptions=True)
+            stream.mode_hook = None
+            if e2e_task is not None:
+                e2e_task.cancel()
+                await asyncio.gather(e2e_task, return_exceptions=True)
             obs.ev("listen_end", sid=self.session_id, stm=stream.stream_id,
                    dur_s=time.monotonic() - _obs_listen_t0, frames_up=stream.sequence,
                    ended_by_device=1 if stream.ended else 0, provider_log=voice.log_id)

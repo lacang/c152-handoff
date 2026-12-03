@@ -21,6 +21,43 @@ DEFAULT_MODEL = "1.2.6.1"
 DEFAULT_VOICE = "zh_female_vv_jupiter_bigtts"
 
 
+# Seeduplex used only as the speech layer (ASR + TTS); an external brain answers.
+PIPELINE_INSTRUCTIONS = (
+    "你是一个中文语音输入输出层。用户内容由设备当前选定的大脑处理；"
+    "不要自行回答用户，也不要编造大脑结果。用户说话时不要插话。"
+)
+
+# Seeduplex answers by itself (end-to-end) as the 日常陪伴 companion. The persona
+# mirrors the companion system prompt used by the text brain in providers.py.
+COMPANION_E2E_INSTRUCTIONS = (
+    "你是 C152 设备上的日常陪伴助手，用自然、温暖、口语化的中文聊天。"
+    "每次回答控制在一到三句话、不超过六十个字，不要列清单，不要长篇大论；"
+    "只有用户明确要求详细讲解时才多说几句。"
+    "回答时可先用简短自然的话承接用户，例如“嗯”或“好”，不要每轮机械重复。"
+    "用户说话时不要抢话；等本轮语音结束后再回答。"
+    "如果上一条回答被用户打断，请承接已经说出的部分继续，不要从头重复。"
+    "你只负责聊天、关系上下文和陪伴；不要替用户分配、创建或声称已提交工作任务。"
+    "如果用户要求执行工作，坦率说明当前在陪伴模式，并建议用户说“切到大肥鱼”或“切到hermes”；"
+    "不得暗示已经转交、后台运行或取得任务进度。"
+)
+
+
+def build_instructions(mode: str, e2e: bool, history: list[dict[str, str]] | None = None) -> str:
+    """Session instructions for the current brain; ``e2e`` selects native answering."""
+    if not e2e:
+        return f"{PIPELINE_INSTRUCTIONS}当前对话模式为 {mode}。"
+    text = COMPANION_E2E_INSTRUCTIONS
+    lines: list[str] = []
+    for item in (history or [])[-6:]:
+        role = "用户" if item.get("role") == "user" else "你"
+        content = str(item.get("content", "")).strip().replace("\n", " ")[:80]
+        if content:
+            lines.append(f"{role}：{content}")
+    if lines:
+        text += "近期对话（仅用于承接，不要复述）：" + " / ".join(lines)
+    return text[:3000]
+
+
 class DoubaoRealtimeError(RuntimeError):
     """Provider rejected an event; retain only safe correlation metadata."""
 
@@ -124,32 +161,35 @@ class DoubaoDuplex:
             )
         return event
 
-    async def receive(self) -> dict[str, Any]:
+    async def receive(self, continuous: bool = False) -> dict[str, Any]:
+        # ``continuous`` is accepted for the always-on listener; both modes wait
+        # without an inactivity timeout (ping/pong detects dead transports).
         if self.pending_events:
             return self.pending_events.popleft()
         return await self._receive_wire()
 
-    async def start(self, mode: str) -> None:
-        self.phase = "session_create"
-        await self.send(
-            "session.create",
-            session={
-                "model": self.model,
-                "instructions": (
-                    "你是一个中文语音输入输出层。用户内容由设备当前选定的大脑处理；"
-                    "不要自行回答用户，也不要编造大脑结果。用户说话时不要插话。"
-                    f"当前对话模式为 {mode}。"
-                ),
-                "audio": {
-                    "input": {"format": {"type": "pcm", "rate": 16000}},
-                    "output": {
-                        "format": {"type": "pcm_s16le", "rate": 24000},
-                        "voice": self.voice,
-                        "speed": 0,
-                        "loudness": 0,
-                    },
+    def _session_body(self, instructions: str) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "instructions": instructions,
+            "audio": {
+                "input": {"format": {"type": "pcm", "rate": 16000}},
+                "output": {
+                    "format": {"type": "pcm_s16le", "rate": 24000},
+                    "voice": self.voice,
+                    "speed": 0,
+                    "loudness": 0,
                 },
             },
+        }
+
+    async def start(self, mode: str, instructions: str | None = None) -> None:
+        self.phase = "session_create"
+        if instructions is None:
+            instructions = build_instructions(mode, False)
+        await self.send(
+            "session.create",
+            session=self._session_body(instructions),
             extension={"asr": {}, "tts": {}, "dialog": {}},
         )
         while True:
@@ -157,6 +197,11 @@ class DoubaoDuplex:
             if event.get("type") == "session.created":
                 self.phase = "audio_upload"
                 break
+
+    async def update_instructions(self, instructions: str) -> None:
+        """Change persona/answering policy mid-session (brain switch)."""
+        await self.send("session.update", session=self._session_body(instructions))
+
     async def send_audio(self, pcm20ms: bytes) -> None:
         # Seeduplex requires 20 ms / 640-byte frames at 16 kHz, paced in real time.
         self.phase = "audio_upload"
