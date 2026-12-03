@@ -9,6 +9,7 @@ User=c152-bridge
 Group=c152-bridge
 WorkingDirectory=/opt/c152-bridge
 EnvironmentFile=/etc/c152-bridge/bridge.env
+EnvironmentFile=-/etc/c152-bridge/doubao.env
 ExecStart=/opt/c152-bridge/.venv/bin/python -m c152_bridge.app
 Restart=on-failure
 RestartSec=3

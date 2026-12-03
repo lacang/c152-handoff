@@ -12,11 +12,26 @@ class C152BridgeClient {
   void loop();
   bool ready() const;
   bool turnActive() const;
-  bool startTurn(const char* mode = "auto");
+  bool ttsActive() const;
+  bool ttsPending() const;
+  size_t ttsBacklogFrames() const;
+  bool errorNoticeActive() const;
+  bool startTurn(const char* brain = "companion", const char* input_mode = "ptt");
+  bool startListening(const char* brain = "companion");
+  void stopListening();
+  bool continuousListening() const;
+  bool continuousListeningReady() const;
   void setMode(const char* mode);
+  void cycleChatModel();
+  void openUsbSetup();
+  void clearChatHistory();
+  const char* chatModelText() const;
   void pushPcm(const int16_t* samples, size_t count);
-  void endTurn();
-  void interruptTurn();
+  void endTurn(uint32_t hold_ms, uint32_t record_requests,
+               uint32_t callback_blocks, uint32_t captured_samples,
+               uint32_t callback_span_ms);
+  void interruptTurn(const char* reason = "unspecified");
+  void reportPlayback(const char* status);
   bool takeTtsFrame(int16_t* destination, size_t capacity_samples);
   const char* statusText() const;
   const char* textLine() const;
@@ -25,7 +40,10 @@ class C152BridgeClient {
   void onEvent(uint8_t type, uint8_t* payload, size_t length);
 
  private:
-  void sendControl(const char* type);
+  bool sendControl(const char* type, uint32_t hold_ms = 0,
+                   uint32_t record_requests = 0, uint32_t callback_blocks = 0,
+                   uint32_t captured_samples = 0, uint32_t callback_span_ms = 0,
+                   const char* reason = nullptr);
   void processControl(const uint8_t* payload, size_t length);
 };
 
