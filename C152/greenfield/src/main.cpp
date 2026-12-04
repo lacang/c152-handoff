@@ -87,6 +87,20 @@ bool canvas_ok = false;
 // next boot can say how long the previous run lasted.
 RTC_NOINIT_ATTR uint32_t rtc_magic;
 RTC_NOINIT_ATTR uint32_t rtc_last_up_s;
+const char* reset_reason_text() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_USB: return "usb";
+    default: return "other";
+  }
+}
 void push_canvas() { character_canvas.pushSprite(disp_ox, disp_oy); }
 bool haptic_available = false;
 bool haptic_active = false;
@@ -265,9 +279,9 @@ uint32_t stopwatch_time(uint32_t now) {
 // ---- face / overlays / settings state -----------------------------------
 // Physical button positions: ui::kBtnADeg (KEY A, upper-left) and
 // ui::kBtnBDeg (KEY B, upper-right). Used for the press ripple.
-constexpr uint32_t kFaceFrameMs = 40;       // 25 fps when audio is idle
-constexpr uint32_t kFaceAudioFrameMs = 50;  // 20 fps while listening/speaking (duplex)
-constexpr uint32_t kFacePttFrameMs = 66;    // 15 fps, half-res, during PTT capture
+constexpr uint32_t kFaceFrameMs = 33;       // 30 fps when audio is idle
+constexpr uint32_t kFaceAudioFrameMs = 33;  // 30 fps while listening/speaking (duplex)
+constexpr uint32_t kFacePttFrameMs = 44;    // 22 fps, half-res, during PTT capture
 constexpr uint32_t kSubAnimMs = 280;        // Brain <-> Volume slide
 constexpr uint32_t kSwapAnimMs = 240;       // brain name sideways swap
 constexpr uint32_t kRippleMs = 260;
@@ -287,6 +301,9 @@ int battery_shown = -1;
 float battery_ema = -1.0f;
 bool battery_charging = false;
 uint32_t battery_next_ms = 0;
+uint32_t battery_log_ms = 0;
+int battery_logged_percent = -2;
+bool battery_logged_charging = false;
 ui::SettingsView settings_view;
 float settings_anim_from = 0.0f, settings_anim_to = 0.0f;
 uint32_t settings_anim_start_ms = 0;
@@ -330,6 +347,14 @@ void update_battery(uint32_t now) {
     if (battery_shown < 0 || abs(rounded - battery_shown) >= 1) battery_shown = rounded;
   }
   battery_charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
+  if (battery_shown != battery_logged_percent || battery_charging != battery_logged_charging ||
+      now - battery_log_ms >= 60000) {
+    battery_logged_percent = battery_shown;
+    battery_logged_charging = battery_charging;
+    battery_log_ms = now;
+    DEVLOG("BATTERY_STATUS pct=%d charging=%u gauge=board_percent_only",
+           battery_shown, battery_charging ? 1 : 0);
+  }
 }
 
 void start_ripple(float deg) {
@@ -488,6 +513,7 @@ const char* mode_name();
 int current_brain_index();
 uint32_t fallback_drawn_ms = 0;
 int fallback_key = -1;
+bool fallback_active = false;
 // Never leave the screen black: without the SDF face draw plain eyes + brain
 // name + battery, onto the canvas if it exists, else straight onto the panel.
 void draw_fallback_screen(bool force) {
@@ -498,6 +524,10 @@ void draw_fallback_screen(bool force) {
   fallback_key = key;
   fallback_drawn_ms = now;
   last_face_frame_ms = now;
+  if (!fallback_active) {
+    fallback_active = true;
+    DEVLOG("FACE_FALLBACK active=1 canvas=%u", canvas_ok ? 1 : 0);
+  }
   if (canvas_ok) {
     ui::drawFallback(character_canvas, kCanvasW / 2, kCanvasH / 2, current_brain_index(), battery_shown,
                      battery_charging, glyph);
@@ -516,6 +546,10 @@ void draw_voice_character(bool force = false) {
   if (!face_ready) {
     draw_fallback_screen(force);
     return;
+  }
+  if (fallback_active) {
+    fallback_active = false;
+    DEVLOG("FACE_FALLBACK active=0");
   }
   const uint32_t now = millis();
   last_character_draw = now;
@@ -597,13 +631,15 @@ void draw_voice_character(bool force = false) {
   }
   const uint32_t t0 = micros();
   bool full = false;
-  const face::Rect dirty = face::update(now, &full, ui::voiceOverlayFn, &voice_compose);
+  face::update(now, &full, ui::voiceOverlayFn, &voice_compose);
+  face::Rect dirty_parts[2];
+  const size_t dirty_count = face::lastDirtyRects(dirty_parts, 2);
   const uint32_t t1 = micros();
   M5.Display.startWrite();
   if (full) {
     push_canvas();
   } else {
-    push_clip(dirty);
+    for (size_t i = 0; i < dirty_count; ++i) push_clip(dirty_parts[i]);
     for (int i = 0; i < voice_compose.count; ++i) push_clip(voice_compose.rects[i]);
   }
   M5.Display.endWrite();
@@ -893,6 +929,14 @@ void begin_capture(const char* input_mode = "ptt") {
     draw_ui();
     return;
   }
+  if (Bridge.modeChangePending()) {
+    pulse_haptic(125, 32);
+    state = UiState::kReady;
+    snprintf(local_error_text, sizeof(local_error_text), "%s", "大脑切换中，请稍候");
+    local_error_until_ms = millis() + 1800;
+    draw_ui();
+    return;
+  }
   if (DuplexAudio.ready()) {
     stop_ambient_speaker();
     if (!Bridge.startListening(Bridge.modeText())) {
@@ -1082,7 +1126,8 @@ void setup() {
   DEVLOG("C152_BOARD id=%d\n", static_cast<int>(M5.getBoard()));
   {
     const bool had = rtc_magic == 0xC152F00Du;
-    DEVLOG("C152_RESET reason=%d prev_up_s=%lu", static_cast<int>(esp_reset_reason()),
+    DEVLOG("C152_RESET reason=%d name=%s prev_up_s=%lu", static_cast<int>(esp_reset_reason()),
+           reset_reason_text(),
            had ? static_cast<unsigned long>(rtc_last_up_s) : 0ul);
     rtc_magic = 0xC152F00Du;
     rtc_last_up_s = 0;
@@ -1478,7 +1523,7 @@ void loop() {
   {
     // PTT capture is callback-driven (on_mic_block re-queues buffers from the
     // audio task), so the loop is free to animate. During PTT the face runs at
-    // 15 fps in half resolution to leave the loop time for the WebSocket uplink.
+    // 22 fps in half resolution to leave the loop time for the WebSocket uplink.
     const bool ptt_capture = mic_started && !DuplexAudio.ready();
     face::forceHalfRes(ptt_capture ? 1 : -1);
     const uint32_t face_period = ptt_capture ? kFacePttFrameMs

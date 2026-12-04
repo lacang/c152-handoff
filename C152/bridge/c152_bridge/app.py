@@ -557,13 +557,12 @@ class BridgeSession:
                 await self.send_json("error", code="mode_invalid", recoverable=True)
                 return
             self.mode = mode
-            # Apply a brain change to an utterance that is still being recorded.
-            # Once turn.end or final ASR has arrived, keep routing immutable.
-            active_turn = self.turn
-            if active_turn is not None and not active_turn.audio_ended and not active_turn.final_text:
-                active_turn.mode = mode
-                active_turn.conversation_id = self.conversation_id_for(mode)
-            await self.send_json("mode.updated", mode=mode, conversation_id=self.conversation_id_for(mode))
+            client_event_id = message.get("event_id")
+            ack = {"request_event_id": client_event_id} if type(client_event_id) is int and client_event_id >= 0 else {}
+            # Turns snapshot their route at turn.start; changing the selected
+            # brain affects only the next turn, never an in-flight reply.
+            await self.send_json("mode.updated", mode=mode,
+                                 conversation_id=self.conversation_id_for(mode), **ack)
         elif kind == "chat.history.clear":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -579,7 +578,10 @@ class BridgeSession:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
             else:
                 self.mode = model
-                await self.send_json("mode.updated", mode=model, conversation_id=self.conversation_id_for(model))
+                client_event_id = message.get("event_id")
+                ack = {"request_event_id": client_event_id} if type(client_event_id) is int and client_event_id >= 0 else {}
+                await self.send_json("mode.updated", mode=model,
+                                     conversation_id=self.conversation_id_for(model), **ack)
         elif kind == "turn.start":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -900,6 +902,11 @@ class BridgeSession:
                 model = turn.mode
                 if model not in self.chats:
                     raise ProviderNotConfigured("selected chat brain is unavailable")
+                obs.ev(
+                    "brain_route", sid=self.session_id, rid=turn.turn_id,
+                    mode=model, provider=type(self.chats[model]).__name__,
+                    speech_provider="doubao_seeduplex", path="ptt",
+                )
                 _brain_t0 = time.monotonic()
                 brain_text = await self.brain_answer(turn, model)
                 LOG.info("timing brain turn=%s model=%s ms=%.1f", turn.turn_id, model, (time.monotonic() - _brain_t0) * 1000)
@@ -1102,12 +1109,12 @@ class BridgeSession:
                     "failure_notice_failed session=%s turn=%r type=%s code=%s phase=%s",
                     self.session_id, turn.turn_id, type(notice_exc).__name__,
                     getattr(notice_exc, "code", "unavailable"),
-                    getattr(notice_exc, "phase", voice.phase),
+                    getattr(notice_exc, "phase", getattr(voice, "phase", "unknown")),
                 )
             if not tts_started:
                 LOG.warning(
                     "failure_notice_silent session=%s turn=%r phase=%s",
-                    self.session_id, turn.turn_id, voice.phase,
+                    self.session_id, turn.turn_id, getattr(voice, "phase", "unknown"),
                 )
             try:
                 await self.send_json(
@@ -1420,6 +1427,12 @@ class BridgeSession:
                             return f"{CHAT_LABELS[selection]}当前未配置。"
                         if turn.mode not in self.chats:
                             raise ProviderNotConfigured("selected chat brain is unavailable")
+                        obs.ev(
+                            "brain_route", sid=self.session_id, stm=stream.stream_id,
+                            rid=turn.turn_id, mode=turn.mode,
+                            provider=type(self.chats[turn.mode]).__name__,
+                            speech_provider="doubao_seeduplex", path="continuous",
+                        )
                         _obs_b0 = time.monotonic()
                         _answer = await self.brain_answer(turn, turn.mode)
                         obs.ev("brain_done", sid=self.session_id, stm=stream.stream_id, rid=turn.turn_id,
@@ -1487,13 +1500,15 @@ class BridgeSession:
             raise
         except (DoubaoRealtimeError, ProviderNotConfigured, TurnProtocolError) as exc:
             obs.ev("listen_fail", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__,
-                   code=getattr(exc, "code", "unavailable"), phase=getattr(exc, "phase", voice.phase),
+                   code=getattr(exc, "code", "unavailable"),
+                   phase=getattr(exc, "phase", getattr(voice, "phase", "unknown")),
                    provider_log=getattr(exc, "log_id", None) or voice.log_id)
             self.rounds.abort_all("listen_fail")
             LOG.warning(
                 "continuous_voice_failure session=%s stream=%r type=%s code=%s phase=%s",
                 self.session_id, stream.stream_id[:8], type(exc).__name__,
-                getattr(exc, "code", "unavailable"), getattr(exc, "phase", voice.phase),
+                getattr(exc, "code", "unavailable"),
+                getattr(exc, "phase", getattr(voice, "phase", "unknown")),
             )
             try:
                 await self.send_json("listen.error", stream_id=stream.stream_id,
@@ -1502,11 +1517,12 @@ class BridgeSession:
                 pass
         except Exception as exc:
             obs.ev("listen_fail", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__,
-                   phase=voice.phase, provider_log=voice.log_id)
+                   phase=getattr(voice, "phase", "unknown"), provider_log=getattr(voice, "log_id", None))
             self.rounds.abort_all("listen_fail")
             LOG.warning(
                 "continuous_voice_failure session=%s stream=%r type=%s phase=%s",
-                self.session_id, stream.stream_id[:8], type(exc).__name__, voice.phase,
+                self.session_id, stream.stream_id[:8], type(exc).__name__,
+                getattr(voice, "phase", "unknown"),
             )
             try:
                 await self.send_json("listen.error", stream_id=stream.stream_id,

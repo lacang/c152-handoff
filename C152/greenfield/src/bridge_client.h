@@ -11,6 +11,7 @@ class C152BridgeClient {
   void begin();
   void loop();
   bool ready() const;
+  bool modeChangePending() const;
   bool turnActive() const;
   bool ttsActive() const;
   bool ttsPending() const;
