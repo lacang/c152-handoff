@@ -1,0 +1,3 @@
+a3ab5e0b636f5cc575c9b39bd859e312fdd5546ccd83b6f936546d72cf1b713c  c152-ui-v3-fix.bin  (= .pio/build/m5stack-stopwatch/firmware.bin, 2115920 bytes, flash at 0x10000)
+84bb365666003b051f564d04380d0cf5d9d85c420ddafe9fc863071b49e49bfc  bootloader.bin (19968 bytes, NOT flashed; 0x0)
+bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce  partitions.bin (3072 bytes, NOT flashed; 0x8000)
