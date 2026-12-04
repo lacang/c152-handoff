@@ -91,7 +91,9 @@ Spring g_press;  // 0 = rest, 1 = fully pressed
 
 Spring s_yaw, s_pitch, s_roll, s_sep, s_hw, s_hh, s_rs, s_open, s_arch, s_top, s_bot, s_brow,
     s_glow, s_dy, s_bright;
-Rect g_prev = {0, 0, -1, -1};
+Rect g_prev_left = {0, 0, -1, -1}, g_prev_right = {0, 0, -1, -1};
+Rect g_dirty_parts[2] = {{0, 0, -1, -1}, {0, 0, -1, -1}};
+size_t g_dirty_count = 0;
 uint32_t g_last_ms = 0, g_t0_ms = 0;
 bool g_started = false;
 
@@ -249,7 +251,10 @@ inline bool pixel_to_uv(const Mat3& Mi, const Pose& p, float x, float y, float& 
   float hy = Mi.m[3] * sx + Mi.m[4] * sy + Mi.m[5] * sz;
   float hz = Mi.m[6] * sx + Mi.m[7] * sy + Mi.m[8] * sz;
   if (hz <= 0.08f) return false;
-  v = fast_atan2(hy, sqrtf(hx * hx + hz * hz));
+  // M is orthonormal, so hx² + hz² = 1 - hy². This removes one square root
+  // from every exact span anchor without changing the spherical projection.
+  const float horizontal = sqrtf(fmaxf(0.f, 1.f - hy * hy));
+  v = fast_atan2(hy, horizontal);
   u = fast_atan2(hx, hz);
   return true;
 }
@@ -285,17 +290,23 @@ inline bool shade_uv(float u, float v, float sz, float side, const Pose& p, uint
 // per row and interpolated in between (the mapping is smooth at this scale),
 // so the per-pixel cost is one capsule SDF plus blending. Half resolution
 // shades 2x2 blocks for slow frames.
-constexpr int kSpan = 8;
+constexpr int kSpan = 16;
 void render_eye(const Mat3& Mi, float side, const Rect& box, const Pose& p, bool half) {
   if (box.empty()) return;
   const int st = half ? 2 : 1;  // sample step; half-res writes 2x2 blocks
   const int bx0 = half ? (box.x0 & ~1) : box.x0, by0 = half ? (box.y0 & ~1) : box.y0;
   const float lim = (side > 0 ? p.rscale : 1.f) * p.hw * 1.6f + kGlowReach;
+  const float vertical_scale = side > 0 ? p.rscale : 1.f;
+  const float vertical_limit = p.hh * vertical_scale * clamp(p.open, 0.06f, 1.6f) +
+                               kGlowReach + 0.02f;
+  // Mapping curvature over a 16 px span is below this guard even at the
+  // largest supported roll. Cull whole spans before the per-sample SDF work.
+  constexpr float kVerticalSpanGuard = 0.018f;
   for (int y = by0; y <= box.y1; y += st) {
     uint16_t* row = g_fb + y * kW;
     uint16_t* row2 = (half && y + 1 < kH) ? row + kW : nullptr;
     const float fy = y + (half ? 0.5f : 0.f);
-    float u0, v0, z0;
+    float u0 = 0.f, v0 = 0.f, z0 = 0.f;
     bool ok0 = pixel_to_uv(Mi, p, static_cast<float>(bx0), fy, u0, v0, z0);
     for (int xs = bx0; xs <= box.x1; xs += kSpan) {
       const int xe = (xs + kSpan <= box.x1) ? xs + kSpan : box.x1 + 1;
@@ -303,18 +314,30 @@ void render_eye(const Mat3& Mi, float side, const Rect& box, const Pose& p, bool
       const bool ok1 = pixel_to_uv(Mi, p, static_cast<float>(xe), fy, u1, v1, z1);
       const float ex0 = u0 - side * p.sep, ex1 = u1 - side * p.sep;
       // whole span beyond this eye's glow on one side: skip
-      if (!(ok0 && ok1 && ((ex0 > lim && ex1 > lim) || (ex0 < -lim && ex1 < -lim)))) {
+      const bool outside_horizontal = ok0 && ok1 &&
+          ((ex0 > lim && ex1 > lim) || (ex0 < -lim && ex1 < -lim));
+      const bool outside_vertical = ok0 && ok1 &&
+          ((v0 > vertical_limit + kVerticalSpanGuard && v1 > vertical_limit + kVerticalSpanGuard) ||
+           (v0 < -vertical_limit - kVerticalSpanGuard && v1 < -vertical_limit - kVerticalSpanGuard));
+      if (!outside_horizontal && !outside_vertical) {
         const float inv = 1.f / (xe - xs);
+        const float sample_x_offset = half ? 0.5f : 0.f;
+        float u = u0 + (u1 - u0) * (sample_x_offset * inv);
+        float v = v0 + (v1 - v0) * (sample_x_offset * inv);
+        float sz = z0 + (z1 - z0) * (sample_x_offset * inv);
+        const float du = (u1 - u0) * inv * st;
+        const float dv = (v1 - v0) * inv * st;
+        const float dz = (z1 - z0) * inv * st;
         for (int x = xs; x < xe; x += st) {
-          float u, v, sz, r, g, b;
-          const float fx = x + (half ? 0.5f : 0.f);
-          if (ok0 && ok1) {
-            const float t = (fx - xs) * inv;
-            u = u0 + (u1 - u0) * t; v = v0 + (v1 - v0) * t; sz = z0 + (z1 - z0) * t;
-          } else if (!pixel_to_uv(Mi, p, fx, fy, u, v, sz)) {
+          float r, g, b;
+          if (!(ok0 && ok1) && !pixel_to_uv(Mi, p, x + sample_x_offset, fy, u, v, sz)) {
+            u += du; v += dv; sz += dz;
             continue;
           }
-          if (!shade_uv(u, v, sz, side, p, row[x], r, g, b)) continue;
+          if (!shade_uv(u, v, sz, side, p, row[x], r, g, b)) {
+            u += du; v += dv; sz += dz;
+            continue;
+          }
           row[x] = pack(r, g, b, x, y);
           if (half) {
             if (x + 1 < kW) row[x + 1] = pack(r, g, b, x + 1, y);
@@ -323,6 +346,7 @@ void render_eye(const Mat3& Mi, float side, const Rect& box, const Pose& p, bool
               if (x + 1 < kW) row2[x + 1] = pack(r, g, b, x + 1, y + 1);
             }
           }
+          u += du; v += dv; sz += dz;
         }
       }
       u0 = u1; v0 = v1; z0 = z1; ok0 = ok1;
@@ -442,6 +466,12 @@ Rect rectUnion(const Rect& a, const Rect& b) {
   if (b.empty()) return a;
   return {a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1,
           a.y1 > b.y1 ? a.y1 : b.y1};
+}
+size_t lastDirtyRects(Rect* out, size_t capacity) {
+  if (!out || capacity == 0) return g_dirty_count;
+  const size_t count = g_dirty_count < capacity ? g_dirty_count : capacity;
+  for (size_t i = 0; i < count; ++i) out[i] = g_dirty_parts[i];
+  return g_dirty_count;
 }
 bool rectOverlap(const Rect& a, const Rect& b) {
   return !a.empty() && !b.empty() && a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
@@ -623,18 +653,35 @@ Rect update(uint32_t now_ms, bool* full, OverlayFn overlay, void* ctx) {
   if (g_need_full) {
     memcpy(g_fb, g_bg, kW * kH * sizeof(uint16_t));
     dirty = {0, 0, kW - 1, kH - 1};
+    g_dirty_parts[0] = dirty;
+    g_dirty_parts[1] = {0, 0, -1, -1};
+    g_dirty_count = 1;
     was_full = true;
     g_need_full = false;
   } else {
-    restore(g_prev);
-    dirty = rectUnion(g_prev, now_box);
+    restore(g_prev_left);
+    restore(g_prev_right);
+    dirty = rectUnion(rectUnion(g_prev_left, g_prev_right), now_box);
+    g_dirty_parts[0] = rectUnion(g_prev_left, bl);
+    g_dirty_parts[1] = rectUnion(g_prev_right, br);
+    g_dirty_count = 2;
+    if (g_dirty_parts[0].empty()) {
+      g_dirty_parts[0] = g_dirty_parts[1];
+      g_dirty_count = g_dirty_parts[0].empty() ? 0 : 1;
+    } else if (g_dirty_parts[1].empty()) {
+      g_dirty_count = 1;
+    } else if (rectOverlap(g_dirty_parts[0], g_dirty_parts[1])) {
+      g_dirty_parts[0] = rectUnion(g_dirty_parts[0], g_dirty_parts[1]);
+      g_dirty_count = 1;
+    }
   }
   if (full) *full = was_full;
-  if (overlay) overlay(was_full ? dirty : rectUnion(g_prev, now_box), was_full, ctx);
+  if (overlay) overlay(dirty, was_full, ctx);
   const bool half = g_force_half >= 0 ? g_force_half == 1 : g_half;
   render_eye(Mi, -1.f, bl, cur, half);
   render_eye(Mi, 1.f, br, cur, half);
-  g_prev = now_box;
+  g_prev_left = bl;
+  g_prev_right = br;
 
   g_render_us = now_us() - t0;
   g_avg_us = g_avg_us ? (g_avg_us * 7 + g_render_us) / 8 : g_render_us;

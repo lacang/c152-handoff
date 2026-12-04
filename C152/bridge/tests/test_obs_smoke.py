@@ -103,7 +103,8 @@ class ObsSmoke(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(records)
         for needle in ("ev=ws_session", "ev=session_start", "boot=deadbeef", "ev=dev ", "up_ms=4000",
                        "ev=up ", "type=listen.mode.set", "ev=listen_voice_connected", "ev=speech_start",
-                       "ev=asr_result", "ev=brain_done", "ev=down", "type=tts.start", "ev=tts_done",
+                       "ev=asr_result", "ev=brain_route", "provider=FakeChat",
+                       "speech_provider=doubao_seeduplex", "ev=brain_done", "ev=down", "type=tts.start", "ev=tts_done",
                        "ev=round_summary", "result=ok", "ev=session_end", "ev=uplink_first"):
             self.assertIn(needle, text, needle)
         for secret in ("SECRET-DEVICE-TOKEN", "SECRET-DOUBAO-KEY", "hunter2", "ABCDEF", TRANSCRIPT, REPLY, "私密"):
