@@ -16,6 +16,9 @@ class C152DuplexAudio {
   bool playbackActive() const;
   void submitAmbient(const int16_t* pcm, size_t samples);
   void clearAmbient();
+  // UI-only level meters (0..255): AEC-cleaned mic and played-back TTS.
+  uint8_t micLevel() const;
+  uint8_t playbackLevel() const;
 
  private:
   static void taskEntry(void* argument);

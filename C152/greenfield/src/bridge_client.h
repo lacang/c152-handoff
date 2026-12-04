@@ -23,6 +23,8 @@ class C152BridgeClient {
   bool continuousListeningReady() const;
   void setMode(const char* mode);
   void cycleChatModel();
+  // Same mode.set message as cycleChatModel(), but to a named model.
+  bool selectChatModel(const char* model);
   void openUsbSetup();
   void clearChatHistory();
   const char* chatModelText() const;

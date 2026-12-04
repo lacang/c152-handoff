@@ -51,7 +51,7 @@ bool playback_id_valid = false;
 char turn_id[37]{};
 char session_id[64] = "";
 char current_mode[12] = "companion";
-constexpr const char* kChatModels[] = {"companion", "feiyu", "hermes"};
+constexpr const char* kChatModels[] = {"companion", "feiyu", "hermes", "codex"};
 constexpr size_t kChatModelCount = sizeof(kChatModels) / sizeof(kChatModels[0]);
 bool chat_available[kChatModelCount] = {};
 size_t selected_chat = 0;
@@ -877,7 +877,8 @@ bool C152BridgeClient::continuousListening() const { return continuous_listen.lo
 bool C152BridgeClient::continuousListeningReady() const { return continuous_ready.load(); }
 
 void C152BridgeClient::setMode(const char* mode) {
-  if (strcmp(mode, "companion") != 0 && strcmp(mode, "feiyu") != 0 && strcmp(mode, "hermes") != 0) return;
+  if (strcmp(mode, "companion") != 0 && strcmp(mode, "feiyu") != 0 && strcmp(mode, "hermes") != 0 &&
+      strcmp(mode, "codex") != 0) return;
   snprintf(current_mode, sizeof(current_mode), "%s", mode);
   selected_chat = chatModelIndex(mode);
   if (session_ready) {
@@ -919,6 +920,25 @@ void C152BridgeClient::cycleChatModel() {
     send_text(encoded);
     return;
   }
+}
+
+bool C152BridgeClient::selectChatModel(const char* model) {
+  if (!session_ready || model == nullptr) return false;
+  const size_t next = chatModelIndex(model);
+  if (next >= kChatModelCount || !chat_available[next]) return false;
+  if (next == chatModelIndex(current_mode)) return true;
+  StaticJsonDocument<256> message;
+  message["type"] = "mode.set";
+  message["session_id"] = session_id;
+  message["event_id"] = event_sequence++;
+  message["timestamp_ms"] = millis();
+  message["mode"] = kChatModels[next];
+  snprintf(current_mode, sizeof(current_mode), "%s", kChatModels[next]);
+  selected_chat = next;
+  String encoded;
+  serializeJson(message, encoded);
+  send_text(encoded);
+  return true;
 }
 
 void C152BridgeClient::pushPcm(const int16_t* samples, size_t count) {

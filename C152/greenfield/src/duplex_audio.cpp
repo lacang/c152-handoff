@@ -10,6 +10,7 @@
 #include <freertos/task.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "bridge_client.h"
@@ -46,7 +47,15 @@ std::atomic<bool> microphone_enabled{false};
 std::atomic<bool> audio_task_running{false};
 std::atomic<bool> ambient_pending{false};
 std::atomic<bool> playback_active{false};
-std::atomic<uint8_t> volume_step{8};
+std::atomic<uint8_t> volume_step{10};
+// UI-only level meters (0..255), written by the audio task, read by the face.
+std::atomic<uint8_t> ui_mic_level{0};
+std::atomic<uint8_t> ui_play_level{0};
+// Playback level per TTS turn, measured on the samples actually written to I2S
+// (after volume gain). Written/read only by the audio task.
+int32_t turn_peak = 0;
+uint64_t turn_sq_sum = 0;
+uint32_t turn_samples = 0;
 portMUX_TYPE ambient_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool write_codec(uint8_t reg, uint8_t value) {
@@ -61,7 +70,11 @@ bool configure_es8311_both() {
   // Clocking follows the C152/StopWatch 16 kHz voice configuration. ADC and
   // DAC setup are merged so neither direction resets the other's power state.
   const uint8_t regs[][2] = {
-      {0x00, 0x80}, {0x01, 0xBA}, {0x02, 0x18}, {0x0D, 0x01},
+      // REG01 clock enables (MCLK from BCLK): the stock M5Unified speaker init writes
+      // 0xB5 (DAC clocks: bits 2,0) and the stock mic init writes 0xBA (ADC clocks:
+      // bits 3,1). Duplex needs both, so 0xBF. 0xBA alone leaves the DAC clock off
+      // and the speaker silent although I2S TX/PA are running.
+      {0x00, 0x80}, {0x01, 0xBF}, {0x02, 0x18}, {0x0D, 0x01},
       {0x0E, 0x02}, {0x12, 0x00}, {0x13, 0x10}, {0x14, 0x17},
       {0x17, 0xCB}, {0x1C, 0x64}, {0x32, 0xCB}, {0x37, 0x08},
   };
@@ -71,6 +84,12 @@ bool configure_es8311_both() {
   }
   if (!write_codec(0x0D, 0x01)) return false;
   ioe.digitalWrite(kIoeSpeakerPa, true);
+  // Read back the playback-critical registers so a silent speaker can be told
+  // apart from a bus/codec problem from the device log alone.
+  DEVLOG("CODEC_REGS r01=%02X r0D=%02X r12=%02X r13=%02X r32=%02X r37=%02X",
+         M5.In_I2C.readRegister8(0x18, 0x01, 100000), M5.In_I2C.readRegister8(0x18, 0x0D, 100000),
+         M5.In_I2C.readRegister8(0x18, 0x12, 100000), M5.In_I2C.readRegister8(0x18, 0x13, 100000),
+         M5.In_I2C.readRegister8(0x18, 0x32, 100000), M5.In_I2C.readRegister8(0x18, 0x37, 100000));
   return true;
 }
 
@@ -171,6 +190,20 @@ void copy_output(int16_t* destination, size_t count, size_t& tts_offset,
     const int32_t scaled = static_cast<int32_t>(destination[i] * gain);
     destination[i] = static_cast<int16_t>(std::clamp<int32_t>(scaled, -32768, 32767));
   }
+  if (tts_active) {
+    int32_t frame_peak = 0;
+    for (size_t i = 0; i < count; ++i) {
+      const int32_t v = destination[i];
+      const int32_t a = v < 0 ? -v : v;
+      if (a > turn_peak) turn_peak = a;
+      if (a > frame_peak) frame_peak = a;
+      turn_sq_sum += static_cast<uint64_t>(static_cast<int64_t>(v) * v);
+    }
+    turn_samples += static_cast<uint32_t>(count);
+    ui_play_level.store(static_cast<uint8_t>(std::min<int32_t>(255, frame_peak / 96)), std::memory_order_relaxed);
+  } else {
+    ui_play_level.store(0, std::memory_order_relaxed);
+  }
 }
 }  // namespace
 
@@ -263,12 +296,40 @@ void C152DuplexAudio::audioTask() {
     }
     memcpy(aec_ref, playback_ref, aec_frame_samples * sizeof(int16_t));
     aec_process(aec, aec_mic, aec_ref, aec_out);
+    if (microphone_enabled.load(std::memory_order_relaxed)) {
+      uint32_t sum = 0;
+      for (size_t i = 0; i < aec_frame_samples; ++i) {
+        const int32_t v = aec_out[i];
+        sum += static_cast<uint32_t>(v < 0 ? -v : v);
+      }
+      const uint32_t mean = aec_frame_samples ? sum / aec_frame_samples : 0;
+      ui_mic_level.store(static_cast<uint8_t>(std::min<uint32_t>(255, mean / 10)), std::memory_order_relaxed);
+    } else {
+      ui_mic_level.store(0, std::memory_order_relaxed);
+    }
     if (microphone_enabled.load(std::memory_order_acquire) && Bridge.continuousListening()) {
       Bridge.pushPcm(aec_out, aec_frame_samples);
     }
 
     copy_output(tx_stereo, aec_frame_samples, tts_offset, tts_loaded, ambient_offset);
-    for (size_t i = 0; i < aec_frame_samples; ++i) {
+    {
+      static bool was_tts = false;
+      const bool now_tts = Bridge.ttsActive() || Bridge.ttsPending();
+      if (was_tts && !now_tts && turn_samples > 0) {
+        const uint32_t rms = static_cast<uint32_t>(
+            std::sqrt(static_cast<double>(turn_sq_sum) / static_cast<double>(turn_samples)));
+        DEVLOG("PLAY_PEAK peak=%ld rms=%lu ms=%lu vol=%u",
+               static_cast<long>(turn_peak), static_cast<unsigned long>(rms),
+               static_cast<unsigned long>(turn_samples / (kSampleRate / 1000)),
+               static_cast<unsigned>(volume_step.load(std::memory_order_relaxed)));
+        turn_peak = 0; turn_sq_sum = 0; turn_samples = 0;
+      }
+      was_tts = now_tts;
+    }
+    // Expand mono -> stereo IN PLACE. Must run from the end: a forward loop
+    // overwrites tx_stereo[i] (i>=1) before it is read, so every sample became
+    // the frame's first sample (32 ms sample-and-hold buzz = "electronic noise").
+    for (size_t i = aec_frame_samples; i-- > 0;) {
       const int16_t sample = tx_stereo[i];
       playback_ref[i] = sample;
       tx_stereo[i * 2] = sample;
@@ -284,3 +345,6 @@ void C152DuplexAudio::audioTask() {
   }
   vTaskDelete(nullptr);
 }
+
+uint8_t C152DuplexAudio::micLevel() const { return ui_mic_level.load(std::memory_order_relaxed); }
+uint8_t C152DuplexAudio::playbackLevel() const { return ui_play_level.load(std::memory_order_relaxed); }
