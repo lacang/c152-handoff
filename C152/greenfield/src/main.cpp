@@ -8,6 +8,12 @@
 #include "interaction.h"
 #include "animation_logic.h"
 #include "duplex_audio.h"
+#include <Preferences.h>
+#include "face/face.h"
+#include "ui/ui_kit.h"
+#include <esp_system.h>
+#include <esp_attr.h>
+#include <esp_heap_caps.h>
 extern const uint8_t icon_chat_start[] asm("_binary_assets_chat_png_start");
 extern const uint8_t icon_chat_end[] asm("_binary_assets_chat_png_end");
 extern const uint8_t icon_access_alarm_start[] asm("_binary_assets_access_alarm_png_start");
@@ -70,6 +76,18 @@ bool stopwatch_b_hold_consumed = false;
 bool stopwatch_button_a_down = false;
 bool stopwatch_button_b_down = false;
 M5Canvas character_canvas(&M5.Display);
+// The UI is laid out on a fixed 480x480 design canvas. The canvas is centred on
+// the panel the board reports (offset may be 0, negative or positive), so the
+// face and every page work whatever M5GFX says the StopWatch panel size is.
+constexpr int kCanvasW = 480;
+constexpr int kCanvasH = 480;
+int disp_ox = 0, disp_oy = 0;
+bool canvas_ok = false;
+// Survives a software/watchdog reset (not power-off): last uptime seen, so the
+// next boot can say how long the previous run lasted.
+RTC_NOINIT_ATTR uint32_t rtc_magic;
+RTC_NOINIT_ATTR uint32_t rtc_last_up_s;
+void push_canvas() { character_canvas.pushSprite(disp_ox, disp_oy); }
 bool haptic_available = false;
 bool haptic_active = false;
 bool last_bridge_error_notice_active = false;
@@ -102,23 +120,46 @@ bool countdown_finished = false;
 enum class Soundscape : uint8_t { kOff, kWhiteNoise, kMeditation };
 Soundscape soundscape = Soundscape::kOff;
 constexpr uint16_t kBackground = 0x0843;
-// Use a stronger out-of-box level; the device's speaker was clear but too quiet
-// at the prior 50% setting. The on-screen slider still allows lowering it.
-uint8_t volume_step = 8;
-
-void set_volume_from_touch(int x) {
-  const int left = 78;
-  const int right = M5.Display.width() - 78;
-  const int bounded = x < left ? left : x > right ? right : x;
-  const uint8_t next = static_cast<uint8_t>((bounded - left) * 10 / (right - left));
-  if (next == volume_step) return;
-  volume_step = next;
-  DuplexAudio.setVolumeStep(volume_step);
-  M5.Speaker.setVolume(static_cast<uint8_t>(volume_step * 24));
-}
+// Out-of-box 100%. At 80% testers still found replies quiet; PLAY_PEAK peaks
+// at step 8 were <=19913 so step 10 stays under full scale. Slider can lower it.
+uint8_t volume_step = 10;
 
 uint8_t speaker_volume(bool ambient) {
   return volume_step * (ambient ? 12 : 24);
+}
+
+bool ambient_speaker = false;
+
+// The user's volume choice survives reboots (NVS namespace "c152ui", key
+// "vol", 0..10). Writes are debounced so dragging the ring wears flash once.
+uint32_t volume_save_due_ms = 0;
+void load_volume() {
+  Preferences prefs;
+  if (prefs.begin("c152ui", true)) {
+    const uint8_t stored = prefs.getUChar("vol", volume_step);
+    prefs.end();
+    volume_step = stored > 10 ? 10 : stored;
+  }
+  DEVLOG("VOLUME_LOAD step=%u", static_cast<unsigned>(volume_step));
+}
+void save_volume_if_due() {
+  if (!volume_save_due_ms || static_cast<int32_t>(millis() - volume_save_due_ms) < 0) return;
+  volume_save_due_ms = 0;
+  Preferences prefs;
+  if (prefs.begin("c152ui", false)) {
+    prefs.putUChar("vol", volume_step);
+    prefs.end();
+    DEVLOG("VOLUME_SAVED step=%u", static_cast<unsigned>(volume_step));
+  }
+}
+void set_volume_step(int next) {
+  next = next < 0 ? 0 : next > 10 ? 10 : next;
+  if (next == volume_step) return;
+  volume_step = static_cast<uint8_t>(next);
+  DuplexAudio.setVolumeStep(volume_step);
+  M5.Speaker.setVolume(speaker_volume(ambient_speaker));
+  volume_save_due_ms = millis() + 1500;
+  if (!volume_save_due_ms) volume_save_due_ms = 1;
 }
 
 void on_tts_buffer_released(void*, const void* data, uint8_t) {
@@ -152,7 +193,6 @@ constexpr size_t kAmbientSamples = 1600;
 int16_t ambient_frame[kAmbientSamples];
 uint32_t ambient_sample_position = 0;
 uint32_t noise_state = 0xC1521234;
-bool ambient_speaker = false;
 
 void stop_ambient_speaker() {
   if (DuplexAudio.ready()) {
@@ -222,19 +262,102 @@ uint32_t stopwatch_time(uint32_t now) {
   return stopwatch_elapsed + (stopwatch_running ? now - stopwatch_started : 0);
 }
 
-// Roll back the high-cost mascot renderer to the known simple black-screen
-// face. Keep only two native M5GFX ellipses so the display cannot starve PTT.
-void draw_character_base(M5Canvas& canvas, uint32_t now) {
-  (void)now;
-  const float scale = static_cast<float>(M5.Display.width()) / 468.0f;
-  const int cx = M5.Display.width() / 2;
-  const int cy = M5.Display.height() / 2;
-  const int dx = static_cast<int>(48.0f * scale);
-  const int eye_w = static_cast<int>(19.0f * scale);
-  const int eye_h = static_cast<int>(31.0f * scale);
-  canvas.fillScreen(TFT_BLACK);
-  canvas.fillEllipse(cx - dx, cy - static_cast<int>(14.0f * scale), eye_w, eye_h, TFT_WHITE);
-  canvas.fillEllipse(cx + dx, cy - static_cast<int>(14.0f * scale), eye_w, eye_h, TFT_WHITE);
+// ---- face / overlays / settings state -----------------------------------
+// Physical button positions: ui::kBtnADeg (KEY A, upper-left) and
+// ui::kBtnBDeg (KEY B, upper-right). Used for the press ripple.
+constexpr uint32_t kFaceFrameMs = 40;       // 25 fps when audio is idle
+constexpr uint32_t kFaceAudioFrameMs = 50;  // 20 fps while listening/speaking (duplex)
+constexpr uint32_t kFacePttFrameMs = 66;    // 15 fps, half-res, during PTT capture
+constexpr uint32_t kSubAnimMs = 280;        // Brain <-> Volume slide
+constexpr uint32_t kSwapAnimMs = 240;       // brain name sideways swap
+constexpr uint32_t kRippleMs = 260;
+constexpr uint32_t kSettingsAnimMs = 240;
+constexpr uint32_t kSettingsFrameMs = 40;
+constexpr const char* kUiBrainModels[ui::kBrainCount] = {"companion", "hermes", "feiyu", "codex"};
+
+bool face_ready = false;
+bool face_full_pending = true;
+uint32_t last_face_frame_ms = 0;
+ui::VoiceCompose voice_compose;
+bool user_muted = false;
+float ripple_deg = ui::kBtnADeg;
+uint32_t ripple_start_ms = 0;
+bool ripple_on = false;
+int battery_shown = -1;
+float battery_ema = -1.0f;
+bool battery_charging = false;
+uint32_t battery_next_ms = 0;
+ui::SettingsView settings_view;
+float settings_anim_from = 0.0f, settings_anim_to = 0.0f;
+uint32_t settings_anim_start_ms = 0;
+bool settings_closing = false;
+uint32_t last_settings_frame_ms = 0;
+uint32_t last_settings_step_ms = 0;
+int settings_touch_hit = ui::kHitNone;
+bool volume_dragging = false;
+bool touch_began = false;
+int settings_sub = 0;                 // 0 = Brain screen, 1 = Volume screen
+float sub_anim_from = 0.0f;
+uint32_t sub_anim_start_ms = 0;
+int settings_last_brain = -2;
+int pending_swap_dir = 1;
+uint32_t swap_start_ms = 0;
+float voice_light = 0.0f;
+float battery_fade = 1.0f;
+uint32_t voice_fx_ms = 0;
+std::atomic<uint8_t> ptt_mic_level{0};
+uint32_t perf_frames = 0, perf_render_us = 0, perf_push_us = 0, perf_since_ms = 0;
+
+void haptic_tick() { pulse_haptic(45, 12); }
+
+int current_brain_index() {
+  if (!Bridge.ready()) return -1;
+  if (strcmp(Bridge.modeText(), "feiyu") == 0) return 2;
+  if (strcmp(Bridge.modeText(), "codex") == 0) return 3;
+  const char* model = Bridge.chatModelText();
+  if (strcmp(model, "hermes") == 0) return 1;
+  if (strcmp(model, "companion") == 0) return 0;
+  return -1;
+}
+
+void update_battery(uint32_t now) {
+  if (battery_next_ms && static_cast<int32_t>(now - battery_next_ms) < 0) return;
+  battery_next_ms = now + 5000;
+  const int32_t level = M5.Power.getBatteryLevel();
+  if (level >= 0 && level <= 100) {
+    battery_ema = battery_ema < 0 ? static_cast<float>(level) : battery_ema * 0.8f + level * 0.2f;
+    const int rounded = static_cast<int>(lroundf(battery_ema));
+    if (battery_shown < 0 || abs(rounded - battery_shown) >= 1) battery_shown = rounded;
+  }
+  battery_charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
+}
+
+void start_ripple(float deg) {
+  ripple_deg = deg;
+  ripple_start_ms = millis();
+  ripple_on = true;
+}
+
+void push_clip(const face::Rect& r) {
+  if (r.empty()) return;
+  // CO5300 windows are kept on even boundaries.
+  int x0 = r.x0 & ~1, y0 = r.y0 & ~1, x1 = r.x1 | 1, y1 = r.y1 | 1;
+  if (x1 >= kCanvasW) x1 = kCanvasW - 1;
+  if (y1 >= kCanvasH) y1 = kCanvasH - 1;
+  M5.Display.setClipRect(x0 + disp_ox, y0 + disp_oy, x1 - x0 + 1, y1 - y0 + 1);
+  push_canvas();
+  M5.Display.clearClipRect();
+}
+
+void log_face_perf(uint32_t now) {
+  if (!perf_since_ms) perf_since_ms = now;
+  if (now - perf_since_ms < 10000 || perf_frames == 0) return;
+  DEVLOG("FACE_PERF fps=%lu render_us=%lu push_us=%lu half=%u",
+         static_cast<unsigned long>(perf_frames * 1000 / (now - perf_since_ms)),
+         static_cast<unsigned long>(perf_render_us / perf_frames),
+         static_cast<unsigned long>(perf_push_us / perf_frames), face::halfRes() ? 1 : 0);
+  perf_frames = perf_render_us = perf_push_us = 0;
+  perf_since_ms = now;
 }
 
 void draw_stopwatch(bool full) {
@@ -243,20 +366,22 @@ void draw_stopwatch(bool full) {
   constexpr uint16_t foreground = 0xFFFF;
   constexpr uint16_t muted = 0xB5D7;
   constexpr uint16_t accent = 0x8E7F;
-  const int cx = M5.Display.width() / 2;
-  const int height = M5.Display.height();
+  const int cx = kCanvasW / 2;
+  const int height = kCanvasH;
   const uint32_t now = millis();
   const uint32_t elapsed = stopwatch_time(now);
   const uint32_t countdown = kCountdownOptions[countdown_option];
   const uint32_t shown = countdown == 0 ? elapsed : countdown - (elapsed < countdown ? elapsed : countdown);
   stopwatch_last_draw = now;
   (void)full;  // The mascot and timer panel are composed into one complete frame.
-  draw_character_base(character_canvas, now);
+  // Calm obsidian background from the face module (old oval eyes removed).
+  if (face_ready) face::restore({0, 0, kCanvasW - 1, kCanvasH - 1});
+  else character_canvas.fillScreen(TFT_BLACK);
 
   // Keep the character as the hero; the timer and controls occupy a compact,
   // stable glass-like panel near the bottom instead of repeatedly clearing the screen.
-  character_canvas.fillRoundRect(22, height - 148, M5.Display.width() - 44, 132, 25, 0x082C);
-  character_canvas.drawRoundRect(22, height - 148, M5.Display.width() - 44, 132, 25, accent);
+  character_canvas.fillRoundRect(22, height - 148, kCanvasW - 44, 132, 25, 0x082C);
+  character_canvas.drawRoundRect(22, height - 148, kCanvasW - 44, 132, 25, accent);
   character_canvas.fillRoundRect(cx - 132, 16, 264, 48, 24, 0x082C);
   character_canvas.drawRoundRect(cx - 132, 16, 264, 48, 24, 0x6378);
   char timer_label[40];
@@ -308,13 +433,14 @@ void draw_stopwatch(bool full) {
   const char* secondary_label = !stopwatch_running ? "切换计时" : (countdown ? "归零" : "分段");
   label_on(character_canvas, secondary_label,
            cx + 90, button_y - 17, foreground);
-  character_canvas.pushSprite(0, 0);
+  ui::drawBattery(character_canvas, battery_shown, battery_charging, 470);
+  push_canvas();
 }
 
 void handle_stopwatch_tap(bool physical = false, bool secondary = false) {
-  const int height = M5.Display.height();
+  const int height = kCanvasH;
   const uint32_t now = millis();
-  const int dx = touch_x - M5.Display.width() / 2;
+  const int dx = touch_x - kCanvasW / 2;
   if (!physical && touch_y >= 12 && touch_y <= 72 && abs(dx) <= 148) {
     if (stopwatch_running) return;
     countdown_option = (countdown_option + 1) % (sizeof(kCountdownOptions) / sizeof(kCountdownOptions[0]));
@@ -355,26 +481,45 @@ void handle_stopwatch_tap(bool physical = false, bool secondary = false) {
   }
 }
 
-const char* state_text() {
-  switch (state) {
-    case UiState::kReady: return Bridge.statusText();
-    case UiState::kWarming: return "正在打开麦克风";
-    case UiState::kListening: return "麦克风已开启，直接说话";
-    case UiState::kPlaying: return "正在回应";
-    case UiState::kStopped: return "已停止";
-    case UiState::kError: return "语音连接异常";
-  }
-  return "连接异常";
-}
-
 uint32_t last_character_draw = 0;
-char last_character_status[48] = "";
-bool last_character_status_visible = false;
 
 const char* mode_name();
 
-void draw_voice_character(bool force = false) {
+int current_brain_index();
+uint32_t fallback_drawn_ms = 0;
+int fallback_key = -1;
+// Never leave the screen black: without the SDF face draw plain eyes + brain
+// name + battery, onto the canvas if it exists, else straight onto the panel.
+void draw_fallback_screen(bool force) {
   const uint32_t now = millis();
+  const int glyph = !Bridge.ready() ? 2 : (user_muted ? 1 : 0);
+  const int key = (current_brain_index() + 2) * 100000 + battery_shown * 100 + glyph * 10 + (battery_charging ? 1 : 0);
+  if (!force && key == fallback_key && now - fallback_drawn_ms < 5000) return;
+  fallback_key = key;
+  fallback_drawn_ms = now;
+  last_face_frame_ms = now;
+  if (canvas_ok) {
+    ui::drawFallback(character_canvas, kCanvasW / 2, kCanvasH / 2, current_brain_index(), battery_shown,
+                     battery_charging, glyph);
+    M5.Display.startWrite();
+    push_canvas();
+    M5.Display.endWrite();
+  } else {
+    M5.Display.startWrite();
+    ui::drawFallback(M5.Display, M5.Display.width() / 2, M5.Display.height() / 2, current_brain_index(),
+                     battery_shown, battery_charging, glyph);
+    M5.Display.endWrite();
+  }
+}
+
+void draw_voice_character(bool force = false) {
+  if (!face_ready) {
+    draw_fallback_screen(force);
+    return;
+  }
+  const uint32_t now = millis();
+  last_character_draw = now;
+  last_face_frame_ms = now;
   const bool listening = state == UiState::kWarming || state == UiState::kListening;
   // TTS audio is played as separate 40 ms blocks. Use the provider's whole
   // tts.start..tts.end interval so tiny queue gaps never flip the character
@@ -384,94 +529,271 @@ void draw_voice_character(bool force = false) {
           ((DuplexAudio.ready() ? DuplexAudio.playbackActive() : M5.Speaker.isPlaying()) && speaker_started));
   const bool thinking = Bridge.turnActive() && !listening && !speaking;
   const bool show_local_error = static_cast<int32_t>(local_error_until_ms - now) > 0;
-  const bool show_status = !Bridge.ready() || Bridge.turnActive() ||
-                           Bridge.errorNoticeActive() || show_local_error;
-  const char* visible_status = show_local_error ? local_error_text
-      : listening ? "麦克风已开启，直接说话"
-                  : Bridge.statusText();
-  const bool status_changed = show_status != last_character_status_visible ||
-      strncmp(visible_status, last_character_status, sizeof(last_character_status)) != 0;
-  if (!force && !status_changed && now - last_character_draw < kAnimationFrameMs) return;
-  last_character_draw = now;
-  last_character_status_visible = show_status;
-  snprintf(last_character_status, sizeof(last_character_status), "%s", visible_status);
 
-  draw_character_base(character_canvas, now);
-
-  const int width = M5.Display.width();
-  const int height = M5.Display.height();
-  const int cx = width / 2;
-  // Keep a small state pill visible while the server is working. Without it,
-  // repeated A/B presses look like the first press was ignored and cancel the
-  // active turn through the intentional barge-in path.
-  if (show_status) {
-    character_canvas.fillRoundRect(48, 12, M5.Display.width() - 96, 38, 19, 0x2128);
-    label_on(character_canvas, visible_status, M5.Display.width() / 2, 17, TFT_WHITE);
+  face::State fs = face::State::Idle;
+  uint8_t energy = 0;
+  int glyph = 0;
+  if (!Bridge.ready()) {
+    fs = face::State::Disconnected;
+    glyph = 2;
+  } else if (speaking) {
+    fs = face::State::Speaking;
+    energy = DuplexAudio.ready() ? DuplexAudio.playbackLevel()
+                                 : static_cast<uint8_t>(150 + 70 * sinf(now * 0.025f));
+  } else if (thinking) {
+    fs = face::State::Thinking;
+  } else if (listening) {
+    fs = face::State::Listening;
+    energy = DuplexAudio.ready() ? DuplexAudio.micLevel() : ptt_mic_level.load();
+  } else if (show_local_error || Bridge.errorNoticeActive() || state == UiState::kError) {
+    fs = face::State::Concerned;
+  } else if (user_muted) {
+    fs = face::State::Mute;
+    glyph = 1;
   }
-  if (mic_started) {
-    const float breathe = 0.5f + 0.5f * sinf(static_cast<float>(now) * 0.004f);
-    const int radius = 5 + static_cast<int>(breathe * 3.0f);
-    character_canvas.fillCircle(cx, height - 32, radius + 7, TFT_BLACK);
-    character_canvas.fillCircle(cx, height - 32, radius, 0xF800);
-  }
-  character_canvas.pushSprite(0, 0);
+  face::setState(fs, energy);
+  const int brain = current_brain_index();
+  const ui::Brain& tint = brain >= 0 ? ui::kBrains[brain] : ui::kNoBrain;
+  face::setTint(tint.r, tint.g, tint.b);
+  face::setRim(0.0f);  // v3: the static rim is replaced by the voice light
 
+  // Voice light: breathes with the mic while listening, with the speaker while
+  // speaking, and settles to a slow low breath while thinking.
+  float dt = voice_fx_ms ? (now - voice_fx_ms) / 1000.0f : 0.04f;
+  if (dt > 0.2f) dt = 0.2f;
+  voice_fx_ms = now;
+  const float lv = energy / 255.0f;
+  float light_target = 0.0f;
+  if (fs == face::State::Listening) light_target = 0.30f + 0.70f * lv;
+  else if (fs == face::State::Speaking) light_target = 0.22f + 0.78f * lv;
+  else if (fs == face::State::Thinking) light_target = 0.22f + 0.12f * sinf(now * 0.0045f);
+  const float rate = light_target > voice_light ? 18.0f : 6.0f;  // fast attack, slow release
+  voice_light += (light_target - voice_light) * (1.0f - expf(-dt * rate));
+  if (voice_light < 0.004f) voice_light = 0.0f;
+  // The battery steps back while the light is on, unless it needs attention.
+  const bool battery_alert = battery_charging || (battery_shown >= 0 && battery_shown <= 20);
+  const float bf = (light_target > 0.0f && !battery_alert) ? 0.0f : 1.0f;
+  battery_fade += (bf - battery_fade) * (1.0f - expf(-dt * 10.0f));
+  if (fabsf(bf - battery_fade) < 0.02f) battery_fade = bf;
+
+  ui::VoiceOverlay& ov = voice_compose.now;
+  ov.battery = battery_shown;
+  ov.charging = battery_charging;
+  ov.battery_fade = battery_fade;
+  ov.light = voice_light;
+  ov.glyph = glyph;
+  ov.brain = brain;
+  if (ripple_on) {
+    const float t = static_cast<float>(now - ripple_start_ms) / kRippleMs;
+    ov.ripple_deg = ripple_deg;
+    ov.ripple_t = t >= 1.0f ? 1.0f : t;
+    if (t >= 1.0f) ripple_on = false;
+  } else {
+    ov.ripple_t = 1.0f;
+  }
+  if (face_full_pending) {
+    face::invalidate();
+    face_full_pending = false;
+  }
+  const uint32_t t0 = micros();
+  bool full = false;
+  const face::Rect dirty = face::update(now, &full, ui::voiceOverlayFn, &voice_compose);
+  const uint32_t t1 = micros();
+  M5.Display.startWrite();
+  if (full) {
+    push_canvas();
+  } else {
+    push_clip(dirty);
+    for (int i = 0; i < voice_compose.count; ++i) push_clip(voice_compose.rects[i]);
+  }
+  M5.Display.endWrite();
+  ++perf_frames;
+  perf_render_us += t1 - t0;
+  perf_push_us += micros() - t1;
+}
+
+float ease_out_cubic(float t) {
+  if (t <= 0.0f) return 0.0f;
+  if (t >= 1.0f) return 1.0f;
+  return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+}
+
+float settings_open_amount(uint32_t now) {
+  const float t = static_cast<float>(now - settings_anim_start_ms) / kSettingsAnimMs;
+  if (t >= 1.0f) return settings_anim_to;
+  return settings_anim_from + (settings_anim_to - settings_anim_from) * ease_out_cubic(t);
+}
+
+float settings_pos(uint32_t now) {
+  const float t = static_cast<float>(now - sub_anim_start_ms) / kSubAnimMs;
+  const float to = static_cast<float>(settings_sub);
+  if (t >= 1.0f) return to;
+  return sub_anim_from + (to - sub_anim_from) * ease_out_cubic(t);
+}
+
+void set_settings_sub(int sub) {
+  if (sub == settings_sub) return;
+  sub_anim_from = settings_pos(millis());
+  sub_anim_start_ms = millis();
+  settings_sub = sub;
+  haptic_tick();
+}
+
+void open_settings() {
+  settings_anim_from = 0.0f;
+  settings_anim_to = 1.0f;
+  settings_anim_start_ms = millis();
+  settings_closing = false;
+  settings_sub = 0;
+  sub_anim_from = 0.0f;
+  sub_anim_start_ms = 0;
+  settings_view.volume = volume_step / 10.0f;
+  settings_view.swap = 1.0f;
+  settings_last_brain = current_brain_index();
+  settings_view.prev_brain = settings_last_brain;
+}
+
+void close_settings() {
+  if (settings_closing) return;
+  settings_anim_from = settings_open_amount(millis());
+  settings_anim_to = 0.0f;
+  settings_anim_start_ms = millis();
+  settings_closing = true;
+  haptic_tick();
+}
+
+bool settings_animating(uint32_t now) {
+  if (now - settings_anim_start_ms < kSettingsAnimMs + kSettingsFrameMs) return true;
+  if (now - sub_anim_start_ms < kSubAnimMs + kSettingsFrameMs) return true;
+  if (now - swap_start_ms < kSwapAnimMs + kSettingsFrameMs) return true;
+  if (current_brain_index() != settings_last_brain) return true;
+  if (volume_dragging || settings_view.knob.active() || settings_view.name.active() ||
+      settings_view.vol_row.active()) return true;
+  for (const auto& d : settings_view.marks) if (d.active()) return true;
+  return fabsf(settings_view.volume - volume_step / 10.0f) > 0.002f;
+}
+
+void draw_settings_page() {
+  const uint32_t now = millis();
+  if (!canvas_ok) {
+    // no canvas to compose into: keep the fallback face visible instead
+    settings_closing = false;
+    page = Page::Voice;
+    draw_fallback_screen(true);
+    return;
+  }
+  float dt = last_settings_step_ms ? (now - last_settings_step_ms) / 1000.0f : 0.04f;
+  if (dt > 0.1f) dt = 0.04f;
+  last_settings_step_ms = now;
+  last_settings_frame_ms = now;
+  ui::SettingsView& v = settings_view;
+  const int brain = current_brain_index();
+  if (brain != settings_last_brain) {
+    // the bridge confirmed a new brain: slide the name, glance the little eyes
+    v.prev_brain = settings_last_brain;
+    v.swap_dir = pending_swap_dir;
+    swap_start_ms = now;
+    settings_last_brain = brain;
+    pending_swap_dir = 1;
+  }
+  v.brain = brain;
+  const float st = static_cast<float>(now - swap_start_ms) / kSwapAnimMs;
+  v.swap = st >= 1.0f ? 1.0f : st;
+  v.glance = v.swap < 1.0f ? sinf(3.14159f * v.swap) * v.swap_dir : 0.0f;
+  const float target = volume_step / 10.0f;
+  v.volume += (target - v.volume) * (1.0f - expf(-dt * 22.0f));
+  v.volume_pct = volume_step * 10;
+  v.open = settings_open_amount(now);
+  v.pos = settings_pos(now);
+  v.battery = battery_shown;
+  v.charging = battery_charging;
+  v.knob.down = volume_dragging;
+  for (auto& d : v.marks) d.step(dt);
+  v.name.step(dt);
+  v.knob.step(dt);
+  v.vol_row.step(dt);
+  ui::drawSettings(character_canvas, v);
+  M5.Display.startWrite();
+  push_canvas();
+  M5.Display.endWrite();
+  if (settings_closing && now - settings_anim_start_ms >= kSettingsAnimMs) {
+    settings_closing = false;
+    page = Page::Voice;
+    face_full_pending = true;
+    draw_voice_character(true);
+  }
+}
+
+void settings_press_release() {
+  for (auto& d : settings_view.marks) d.down = false;
+  settings_view.name.down = false;
+  settings_view.vol_row.down = false;
+  volume_dragging = false;
+}
+
+// Touch-down feedback and ring dragging on the settings screens.
+void handle_settings_touch() {
+  if (touch_began) {
+    settings_touch_hit = ui::settingsHit(touch_start_x, touch_start_y, settings_sub);
+    if (settings_touch_hit >= ui::kHitDot0 && settings_touch_hit <= ui::kHitDot3) {
+      settings_view.marks[settings_touch_hit].down = true;
+      haptic_tick();
+    } else if (settings_touch_hit == ui::kHitName) {
+      settings_view.name.down = true;
+      haptic_tick();
+    } else if (settings_touch_hit == ui::kHitVolRow) {
+      settings_view.vol_row.down = true;
+      haptic_tick();
+    } else if (settings_touch_hit == ui::kHitRing) {
+      volume_dragging = true;
+      haptic_tick();
+    }
+  }
+  if (volume_dragging && touch_active) {
+    float v;
+    if (ui::volumeFromPoint(touch_x, touch_y, &v)) {
+      set_volume_step(static_cast<int>(lroundf(v * 10.0f)));
+    }
+  }
 }
 
 const char* mode_name() {
-  if (strcmp(Bridge.modeText(), "feiyu") == 0) return "大肥鱼";
-  if (strcmp(Bridge.chatModelText(), "hermes") == 0) return "赫尔墨斯";
-  if (strcmp(Bridge.chatModelText(), "companion") == 0) return "日常陪伴";
+  if (strcmp(Bridge.modeText(), "feiyu") == 0) return "DeepSeek Harness";
+  if (strcmp(Bridge.modeText(), "codex") == 0) return "Codex";
+  if (strcmp(Bridge.chatModelText(), "hermes") == 0) return "Hermes";
+  if (strcmp(Bridge.chatModelText(), "companion") == 0) return "豆包";
   return "未连接";
 }
 
 void draw_ui() {
+  static Page last_drawn_page = Page::Voice;
+  if (page != last_drawn_page) {
+    if (page == Page::Voice) face_full_pending = true;
+    if (page == Page::Apps && last_drawn_page != Page::Apps) open_settings();
+    last_drawn_page = page;
+  }
   if (page == Page::Voice) {
     draw_voice_character(true);
     return;
   }
   if (page == Page::Apps) {
-    // Keep the home view underneath the compact menu so opening it does not
-    // replace the main visual with a separate app grid.
-    draw_voice_character(true);
-    const int cx = M5.Display.width() / 2;
-    const int panel_x = 30;
-    const int panel_y = 110;
-    const int panel_w = M5.Display.width() - 60;
-    character_canvas.fillRoundRect(panel_x, panel_y, panel_w, 252, 28, 0x2128);
-    character_canvas.drawRoundRect(panel_x, panel_y, panel_w, 252, 28, 0xBDF7);
-    label_on(character_canvas, "智能体", cx, 130, 0xFFFF);
-    char current_agent[40];
-    snprintf(current_agent, sizeof(current_agent), "当前：%s", mode_name());
-    action(character_canvas, current_agent, cx, 190, panel_w - 54, 0x3152);
-    char volume_label[24];
-    snprintf(volume_label, sizeof(volume_label), "音量 %u%%", static_cast<unsigned>(volume_step * 10));
-    label_on(character_canvas, volume_label, cx, 256, 0xFFFF);
-    const int track_left = 78;
-    const int track_right = M5.Display.width() - 78;
-    const int track_y = 322;
-    character_canvas.fillRoundRect(track_left, track_y - 7, track_right - track_left, 14, 7, 0x630C);
-    const int thumb_x = track_left + (track_right - track_left) * volume_step / 10;
-    character_canvas.fillRoundRect(track_left, track_y - 7, thumb_x - track_left, 14, 7, 0xFFFF);
-    character_canvas.fillCircle(thumb_x, track_y, 16, 0xFFFF);
-    label_on(character_canvas, "下滑或点空白关闭", cx, 352, 0xCE79);
-    character_canvas.pushSprite(0, 0);
+    draw_settings_page();
     return;
   }
   if (page == Page::Stopwatch) {
     draw_stopwatch(true);
     return;
   }
-  const int cx = M5.Display.width() / 2;
-  const int cy = M5.Display.height() / 2;
+  const int cx = kCanvasW / 2;
+  const int cy = kCanvasH / 2;
   // Draw the complete non-voice page off-screen, then swap one full frame.
   // Clearing the physical panel first caused visible black flashes in menus.
   character_canvas.fillScreen(kBackground);
   if (page == Page::Settings) {
     label_on(character_canvas, "对话设置", cx, 79);
-    char line[48];
-    snprintf(line, sizeof(line), "对话大脑：%s", mode_name());
-    action(character_canvas, line, cx, 155, 276, 0x3152);
+    // Name only: "对话大脑：DeepSeek Harness" would clip the 276 px button and
+    // the round glass. The page title already says this is conversation settings.
+    action(character_canvas, mode_name(), cx, 155, 300, 0x3152);
     label_on(character_canvas, "眼神会跟随对话状态", cx, 238, 0xADBF);
     label_on(character_canvas, "轻量动画 · 优先保证语音流畅", cx, 278, 0xADBF);
     action(character_canvas, "设备与音量", cx, 333, 260, 0x294C);
@@ -517,9 +839,10 @@ void draw_ui() {
     action(character_canvas, Bridge.ready() ? "按住说话" : "对讲暂不可用", cx, 387, 206,
            Bridge.ready() ? 0x1373 : 0x3152);
     for (int i = -1; i <= 1; ++i)
-      character_canvas.fillCircle(cx + i * 16, M5.Display.height() - 22, i ? 3 : 5, 0xADBF);
+      character_canvas.fillCircle(cx + i * 16, kCanvasH - 22, i ? 3 : 5, 0xADBF);
   }
-  character_canvas.pushSprite(0, 0);
+  ui::drawBattery(character_canvas, battery_shown, battery_charging);
+  push_canvas();
 }
 
 // Runs on M5Unified's capture task. Queue fixed-size frames only; network I/O
@@ -532,6 +855,14 @@ void on_mic_block(void*, void* data, size_t length) {
   if ((capture_state != UiState::kWarming && capture_state != UiState::kListening) ||
       data == nullptr) return;
   Bridge.pushPcm(static_cast<const int16_t*>(data), length);
+  {
+    // level for the face / voice light (same scale as DuplexAudio::micLevel)
+    const int16_t* pcm = static_cast<const int16_t*>(data);
+    uint32_t acc = 0;
+    for (size_t i = 0; i < length; ++i) acc += static_cast<uint32_t>(pcm[i] < 0 ? -pcm[i] : pcm[i]);
+    const uint32_t lvl = length ? acc / length / 10 : 0;
+    ptt_mic_level.store(static_cast<uint8_t>(lvl > 255 ? 255 : lvl));
+  }
   const uint32_t now = millis();
   uint32_t unset = 0;
   mic_first_callback_ms.compare_exchange_strong(unset, now);
@@ -548,6 +879,7 @@ void on_mic_block(void*, void* data, size_t length) {
 }
 
 void begin_capture(const char* input_mode = "ptt") {
+  user_muted = false;
   local_error_until_ms = 0;
   local_error_text[0] = '\0';
   page = Page::Voice;
@@ -650,6 +982,7 @@ void begin_capture(const char* input_mode = "ptt") {
 
 void end_capture() {
   if (!mic_started) return;
+  user_muted = true;
   if (DuplexAudio.ready()) {
     DuplexAudio.setMicrophoneEnabled(false);
     Bridge.stopListening();
@@ -674,6 +1007,7 @@ void end_capture() {
   }
   M5.Mic.end();
   mic_started = false;
+  ptt_mic_level.store(0);
   const uint32_t first_callback = mic_first_callback_ms.load();
   const uint32_t last_callback = mic_last_callback_ms.load();
   const uint32_t callback_span = first_callback && last_callback
@@ -715,12 +1049,13 @@ void update_touch() {
   if (count > 0) {
     const auto point = M5.Touch.getDetail(0);
     if (!touch_active) {
-      touch_start_x = point.x;
-      touch_start_y = point.y;
+      touch_start_x = point.x - disp_ox;
+      touch_start_y = point.y - disp_oy;
+      touch_began = true;
     }
     touch_active = true;
-    touch_x = point.x;
-    touch_y = point.y;
+    touch_x = point.x - disp_ox;
+    touch_y = point.y - disp_oy;
   } else if (touch_active) {
     touch_active = false;
     touch_released = true;
@@ -745,14 +1080,45 @@ void setup() {
 #endif
   DEVLOG("C152_BOOT boot=%s fw=%s", devlog_boot_id(), __DATE__ " " __TIME__);
   DEVLOG("C152_BOARD id=%d\n", static_cast<int>(M5.getBoard()));
+  {
+    const bool had = rtc_magic == 0xC152F00Du;
+    DEVLOG("C152_RESET reason=%d prev_up_s=%lu", static_cast<int>(esp_reset_reason()),
+           had ? static_cast<unsigned long>(rtc_last_up_s) : 0ul);
+    rtc_magic = 0xC152F00Du;
+    rtc_last_up_s = 0;
+  }
   M5.Display.setRotation(0);
   M5.Mic.setBufferReleaseCallback(nullptr, on_mic_block);
+  load_volume();
   DuplexAudio.setVolumeStep(volume_step);
   const bool duplex_audio_ready = DuplexAudio.begin();
   Bridge.begin();
   character_canvas.setPsram(true);
   character_canvas.setColorDepth(16);
-  character_canvas.createSprite(M5.Display.width(), M5.Display.height());
+  {
+    const int pw = M5.Display.width(), ph = M5.Display.height();
+    disp_ox = (pw - kCanvasW) / 2;
+    disp_oy = (ph - kCanvasH) / 2;
+    DEVLOG("DISPLAY w=%d h=%d rot=%d depth=%d canvas=%dx%d off=%d,%d", pw, ph,
+           static_cast<int>(M5.Display.getRotation()), static_cast<int>(M5.Display.getColorDepth()),
+           kCanvasW, kCanvasH, disp_ox, disp_oy);
+  }
+  DEVLOG("PSRAM_BEFORE_CANVAS free=%u largest=%u",
+         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+  character_canvas.createSprite(kCanvasW, kCanvasH);
+  canvas_ok = character_canvas.getBuffer() != nullptr && character_canvas.width() == kCanvasW;
+  DEVLOG("CANVAS ok=%u w=%d h=%d depth=%d", canvas_ok ? 1 : 0, static_cast<int>(character_canvas.width()),
+         static_cast<int>(character_canvas.height()), static_cast<int>(character_canvas.getColorDepth()));
+  voice_compose.canvas = &character_canvas;
+  face_ready = canvas_ok && face::begin(&character_canvas);
+  // the voice light is optional: the face runs without it
+  const bool light_ok = face_ready && ui::voiceLightBegin();
+  DEVLOG("FACE_INIT ok=%u light=%u why=%s psram_free=%u largest=%u", face_ready ? 1 : 0, light_ok ? 1 : 0,
+         canvas_ok ? face::initError() : "canvas_alloc_failed",
+         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+  update_battery(millis());
   DEVLOG("C152 audio_ready=%u mode=%s\n", duplex_audio_ready ? 1 : 0,
                 duplex_audio_ready ? "duplex_candidate" : "ptt_fallback");
   draw_ui();
@@ -763,9 +1129,8 @@ void loop() {
   Bridge.loop();
   update_touch();
 
-  if (page == Page::Apps && touch_active && touch_y >= 292 && touch_y <= 350) {
-    set_volume_from_touch(touch_x);
-  }
+  if (page == Page::Apps) handle_settings_touch();
+  touch_began = false;
 
   // Server-side failures are otherwise only visible for four seconds. Give
   // each new error one short tactile cue, without repeating while the notice
@@ -827,20 +1192,41 @@ void loop() {
       const TouchGesture gesture = classify_touch(dx, dy);
       const int tap_x = touch_start_x;
       const int tap_y = touch_start_y;
-      const int x = tap_x - M5.Display.width() / 2;
-      const int y = tap_y - M5.Display.height() / 2;
-      if (gesture == TouchGesture::VerticalSwipe) {
-        if (page == Page::Apps && dy > 0) page = Page::Voice;
-        else if (page == Page::Voice && dy < 0) page = Page::Apps;
+      const int x = tap_x - kCanvasW / 2;
+      const int y = tap_y - kCanvasH / 2;
+      const int hit = settings_touch_hit;
+      if (page == Page::Apps) settings_press_release();
+      settings_touch_hit = ui::kHitNone;
+      if (page == Page::Apps && hit == ui::kHitRing) {
+        // ring drags never count as swipes or taps
+      } else if (gesture == TouchGesture::VerticalSwipe) {
+        if (page == Page::Apps) {
+          // Face -> Brain -> Volume going up; back down the same way
+          if (dy < 0 && settings_sub == 0) set_settings_sub(1);
+          else if (dy > 0 && settings_sub == 1) set_settings_sub(0);
+          else if (dy > 0) close_settings();
+        } else if (page == Page::Voice && dy < 0) {
+          page = Page::Apps;
+          haptic_tick();
+        }
+      } else if (gesture == TouchGesture::HorizontalSwipe && page == Page::Apps && settings_sub == 0) {
+        // pager: swipe left = next brain, right = previous
+        const int cur = current_brain_index() < 0 ? 0 : current_brain_index();
+        const int next = (cur + (dx < 0 ? 1 : ui::kBrainCount - 1)) % ui::kBrainCount;
+        pending_swap_dir = dx < 0 ? 1 : -1;
+        if (Bridge.selectChatModel(kUiBrainModels[next])) haptic_tick();
       } else if (gesture == TouchGesture::Tap) {
         if (page == Page::Apps) {
-          if (tap_y >= 160 && tap_y <= 232) {
+          if (settings_sub == 0 && hit >= ui::kHitDot0 && hit <= ui::kHitDot3) {
+            pending_swap_dir = hit >= current_brain_index() ? 1 : -1;
+            Bridge.selectChatModel(kUiBrainModels[hit]);
+          } else if (settings_sub == 0 && hit == ui::kHitName) {
+            pending_swap_dir = 1;
             Bridge.cycleChatModel();
-            pulse_haptic(65, 22);
-          } else if (tap_y >= 292 && tap_y <= 350) {
-            set_volume_from_touch(tap_x);
+          } else if (settings_sub == 0 && hit == ui::kHitVolRow) {
+            set_settings_sub(1);
           } else {
-            page = Page::Voice;
+            close_settings();
           }
         } else if (page == Page::Stopwatch) {
           // Use the original touch-down point so finger drift on release does
@@ -863,10 +1249,8 @@ void loop() {
           }
         } else if (page == Page::Device && abs(x) <= 127) {
           if (tap_y >= 147 && tap_y <= 204) {
-            if (x <= -12 && volume_step > 0) --volume_step;
-            if (x >= 12 && volume_step < 10) ++volume_step;
-            DuplexAudio.setVolumeStep(volume_step);
-            M5.Speaker.setVolume(speaker_volume(ambient_speaker));
+            if (x <= -12) set_volume_step(volume_step - 1);
+            if (x >= 12) set_volume_step(volume_step + 1);
           } else if (tap_y >= 224 && tap_y <= 281 && !Bridge.turnActive()) {
             Bridge.openUsbSetup();
             page = Page::Voice;
@@ -916,6 +1300,10 @@ void loop() {
       pulse_haptic(58, 18);
       draw_stopwatch(false);
     } else {
+      if (page == Page::Voice) {
+        face::setPressed(true);
+        start_ripple(ui::kBtnADeg);
+      }
       if (mic_started) end_capture();
       else if (listen_start_pending) {
         listen_start_pending = false;
@@ -937,6 +1325,7 @@ void loop() {
     draw_ui();
   }
   if (M5.BtnA.wasReleased()) {
+    face::setPressed(false);
     if (stopwatch_a_pending && !stopwatch_a_hold_consumed &&
                page == Page::Stopwatch) {
       handle_stopwatch_tap(true);
@@ -958,10 +1347,16 @@ void loop() {
   } else if (M5.BtnB.wasPressed()) {
     DEVLOG("BUTTON_B event=pressed page=%u bridge=%u\n",
                   static_cast<unsigned>(page), Bridge.ready() ? 1 : 0);
+    if (page == Page::Voice) start_ripple(ui::kBtnBDeg);
+    if (page == Page::Apps) {
+      settings_view.name.down = true;
+      pending_swap_dir = 1;
+    }
     Bridge.cycleChatModel();
     pulse_haptic(65, 22);
     draw_ui();
   }
+  if (M5.BtnB.wasReleased() && page == Page::Apps) settings_view.name.down = false;
   if (page == Page::Stopwatch && stopwatch_b_pending && M5.BtnB.wasHold() &&
       !stopwatch_b_hold_consumed) {
     stopwatch_b_hold_consumed = true;
@@ -1078,9 +1473,26 @@ void loop() {
   // Avoid full-screen JPEG decode while recording: the capture requests and
   // WebSocket uplink share this main loop. Hold the current listening pose so
   // animation work cannot stretch 40 ms PCM frames into a slower stream.
-  if (page == Page::Voice && !mic_started &&
-      millis() - last_character_draw >= kAnimationFrameMs) {
-    draw_voice_character();
+  // The duplex path keeps audio on its own task, so the face keeps animating
+  // while listening/speaking (at 20 fps).
+  {
+    // PTT capture is callback-driven (on_mic_block re-queues buffers from the
+    // audio task), so the loop is free to animate. During PTT the face runs at
+    // 15 fps in half resolution to leave the loop time for the WebSocket uplink.
+    const bool ptt_capture = mic_started && !DuplexAudio.ready();
+    face::forceHalfRes(ptt_capture ? 1 : -1);
+    const uint32_t face_period = ptt_capture ? kFacePttFrameMs
+        : (mic_started || speaker_started) ? kFaceAudioFrameMs : kFaceFrameMs;
+    if (page == Page::Voice && millis() - last_face_frame_ms >= face_period) {
+      draw_voice_character();
+    }
+    if (page == Page::Apps && settings_animating(millis()) &&
+        millis() - last_settings_frame_ms >= kSettingsFrameMs) {
+      draw_settings_page();
+    }
+    update_battery(millis());
+    save_volume_if_due();
+    log_face_perf(millis());
   }
   if (page == Page::Stopwatch && !mic_started &&
       millis() - stopwatch_last_draw >= kAnimationFrameMs) {
@@ -1119,5 +1531,6 @@ void loop() {
     }
   }
   update_haptic();
+  rtc_last_up_s = millis() / 1000;
   M5.delay(5);
 }
