@@ -174,6 +174,10 @@ def _tokens() -> dict[str, str]:
 TOKENS = _tokens()
 ACTIVE_DEVICES: set[str] = set()
 ACTIVE_DEVICES_LOCK = asyncio.Lock()
+ACTIVE_SESSIONS: dict[str, "BridgeSession"] = {}
+DIAGNOSTICS_SOCKET = os.environ.get(
+    "C152_DIAGNOSTICS_SOCKET", "/var/lib/c152-bridge/diagnostics.sock"
+)
 HISTORY_TTL_SECONDS = 30 * 24 * 60 * 60
 DeviceHistory = dict[tuple[str, str], list[dict[str, str]]]
 DEVICE_HISTORY: dict[str, tuple[float, DeviceHistory]] = {}
@@ -361,6 +365,24 @@ class BridgeSession:
         self.send_lock = asyncio.Lock()
         self.rounds = obs.Rounds(self.session_id)
         self.opened_at = time.monotonic()
+        self.diagnostic_waiters: dict[str, asyncio.Future] = {}
+
+    async def run_hardware_diagnostics(self, timeout_s: float = 45.0) -> dict:
+        """Trigger an explicit, local-only device check while it is idle."""
+        if self.closed or self.turn is not None or self.listen_stream is not None:
+            return {"status": "busy", "reason": "bridge_session_busy"}
+        test_id = str(uuid.uuid4())
+        future = asyncio.get_running_loop().create_future()
+        self.diagnostic_waiters[test_id] = future
+        try:
+            await self.send_json("diagnostics.run", test_id=test_id, profile="safe_hardware")
+            return await asyncio.wait_for(future, timeout=timeout_s)
+        except asyncio.TimeoutError:
+            return {"status": "timeout", "test_id": test_id}
+        except ConnectionClosed:
+            return {"status": "disconnected", "test_id": test_id}
+        finally:
+            self.diagnostic_waiters.pop(test_id, None)
 
     def conversation_id_for(self, mode: str) -> str:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"c152:{self.device_id}:{mode}"))
@@ -551,19 +573,37 @@ class BridgeSession:
                 conversation_ids={mode: self.conversation_id_for(mode) for mode in self.chats},
                 shared_voice={"provider": "doubao_seeduplex", "asr": True, "tts": True},
             )
+        elif kind == "diagnostics.result":
+            test_id = message.get("test_id")
+            waiter = self.diagnostic_waiters.get(test_id) if isinstance(test_id, str) else None
+            if waiter is None or waiter.done():
+                return
+            allowed = {
+                "status", "face_ready", "audio_ready", "mic_enabled", "mic_probe_samples",
+                "mic_probe_rms", "mic_probe_peak", "speaker_samples", "speaker_path",
+                "haptic_supported", "haptic_commanded", "button_a_driver", "button_b_driver",
+                "touch_driver", "button_a_sampled", "button_b_sampled", "touch_sample_count",
+                "free_heap", "free_psram",
+            }
+            result = {key: message[key] for key in allowed if key in message}
+            result["test_id"] = test_id
+            obs.ev("device_diagnostics", sid=self.session_id, status=result.get("status"),
+                   face=bool(result.get("face_ready")), audio=bool(result.get("audio_ready")),
+                   mic_samples=result.get("mic_probe_samples"),
+                   speaker_samples=result.get("speaker_samples"))
+            waiter.set_result(result)
         elif kind == "mode.set":
             mode = message.get("mode")
             if mode not in self.chats:
                 await self.send_json("error", code="mode_invalid", recoverable=True)
                 return
             self.mode = mode
-            # Apply a brain change to an utterance that is still being recorded.
-            # Once turn.end or final ASR has arrived, keep routing immutable.
-            active_turn = self.turn
-            if active_turn is not None and not active_turn.audio_ended and not active_turn.final_text:
-                active_turn.mode = mode
-                active_turn.conversation_id = self.conversation_id_for(mode)
-            await self.send_json("mode.updated", mode=mode, conversation_id=self.conversation_id_for(mode))
+            client_event_id = message.get("event_id")
+            ack = {"request_event_id": client_event_id} if type(client_event_id) is int and client_event_id >= 0 else {}
+            # Turns snapshot their route at turn.start; changing the selected
+            # brain affects only the next turn, never an in-flight reply.
+            await self.send_json("mode.updated", mode=mode,
+                                 conversation_id=self.conversation_id_for(mode), **ack)
         elif kind == "chat.history.clear":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -579,7 +619,10 @@ class BridgeSession:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
             else:
                 self.mode = model
-                await self.send_json("mode.updated", mode=model, conversation_id=self.conversation_id_for(model))
+                client_event_id = message.get("event_id")
+                ack = {"request_event_id": client_event_id} if type(client_event_id) is int and client_event_id >= 0 else {}
+                await self.send_json("mode.updated", mode=model,
+                                     conversation_id=self.conversation_id_for(model), **ack)
         elif kind == "turn.start":
             if self.turn is not None:
                 await self.send_json("error", code="turn_already_active", recoverable=True)
@@ -900,6 +943,11 @@ class BridgeSession:
                 model = turn.mode
                 if model not in self.chats:
                     raise ProviderNotConfigured("selected chat brain is unavailable")
+                obs.ev(
+                    "brain_route", sid=self.session_id, rid=turn.turn_id,
+                    mode=model, provider=type(self.chats[model]).__name__,
+                    speech_provider="doubao_seeduplex", path="ptt",
+                )
                 _brain_t0 = time.monotonic()
                 brain_text = await self.brain_answer(turn, model)
                 LOG.info("timing brain turn=%s model=%s ms=%.1f", turn.turn_id, model, (time.monotonic() - _brain_t0) * 1000)
@@ -1102,12 +1150,12 @@ class BridgeSession:
                     "failure_notice_failed session=%s turn=%r type=%s code=%s phase=%s",
                     self.session_id, turn.turn_id, type(notice_exc).__name__,
                     getattr(notice_exc, "code", "unavailable"),
-                    getattr(notice_exc, "phase", voice.phase),
+                    getattr(notice_exc, "phase", getattr(voice, "phase", "unknown")),
                 )
             if not tts_started:
                 LOG.warning(
                     "failure_notice_silent session=%s turn=%r phase=%s",
-                    self.session_id, turn.turn_id, voice.phase,
+                    self.session_id, turn.turn_id, getattr(voice, "phase", "unknown"),
                 )
             try:
                 await self.send_json(
@@ -1420,6 +1468,12 @@ class BridgeSession:
                             return f"{CHAT_LABELS[selection]}当前未配置。"
                         if turn.mode not in self.chats:
                             raise ProviderNotConfigured("selected chat brain is unavailable")
+                        obs.ev(
+                            "brain_route", sid=self.session_id, stm=stream.stream_id,
+                            rid=turn.turn_id, mode=turn.mode,
+                            provider=type(self.chats[turn.mode]).__name__,
+                            speech_provider="doubao_seeduplex", path="continuous",
+                        )
                         _obs_b0 = time.monotonic()
                         _answer = await self.brain_answer(turn, turn.mode)
                         obs.ev("brain_done", sid=self.session_id, stm=stream.stream_id, rid=turn.turn_id,
@@ -1487,13 +1541,15 @@ class BridgeSession:
             raise
         except (DoubaoRealtimeError, ProviderNotConfigured, TurnProtocolError) as exc:
             obs.ev("listen_fail", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__,
-                   code=getattr(exc, "code", "unavailable"), phase=getattr(exc, "phase", voice.phase),
+                   code=getattr(exc, "code", "unavailable"),
+                   phase=getattr(exc, "phase", getattr(voice, "phase", "unknown")),
                    provider_log=getattr(exc, "log_id", None) or voice.log_id)
             self.rounds.abort_all("listen_fail")
             LOG.warning(
                 "continuous_voice_failure session=%s stream=%r type=%s code=%s phase=%s",
                 self.session_id, stream.stream_id[:8], type(exc).__name__,
-                getattr(exc, "code", "unavailable"), getattr(exc, "phase", voice.phase),
+                getattr(exc, "code", "unavailable"),
+                getattr(exc, "phase", getattr(voice, "phase", "unknown")),
             )
             try:
                 await self.send_json("listen.error", stream_id=stream.stream_id,
@@ -1502,11 +1558,12 @@ class BridgeSession:
                 pass
         except Exception as exc:
             obs.ev("listen_fail", sid=self.session_id, stm=stream.stream_id, type=type(exc).__name__,
-                   phase=voice.phase, provider_log=voice.log_id)
+                   phase=getattr(voice, "phase", "unknown"), provider_log=getattr(voice, "log_id", None))
             self.rounds.abort_all("listen_fail")
             LOG.warning(
                 "continuous_voice_failure session=%s stream=%r type=%s phase=%s",
-                self.session_id, stream.stream_id[:8], type(exc).__name__, voice.phase,
+                self.session_id, stream.stream_id[:8], type(exc).__name__,
+                getattr(voice, "phase", "unknown"),
             )
             try:
                 await self.send_json("listen.error", stream_id=stream.stream_id,
@@ -1655,6 +1712,7 @@ async def handler(ws: ServerConnection) -> None:
             except ProviderNotConfigured:
                 pass
         session = BridgeSession(ws, device_id, chats, histories)
+        ACTIVE_SESSIONS[device_id] = session
         obs.ev("ws_session", sid=session.session_id, dev=device_id, modes=",".join(chats) or "none")
         await session.handle_text(first)
         await session.run()
@@ -1674,6 +1732,8 @@ async def handler(ws: ServerConnection) -> None:
         if registered_device is not None:
             async with ACTIVE_DEVICES_LOCK:
                 ACTIVE_DEVICES.discard(registered_device)
+                if ACTIVE_SESSIONS.get(registered_device) is session:
+                    ACTIVE_SESSIONS.pop(registered_device, None)
                 if session is not None:
                     if session.histories:
                         DEVICE_HISTORY[registered_device] = (
@@ -1683,6 +1743,63 @@ async def handler(ws: ServerConnection) -> None:
                     else:
                         DEVICE_HISTORY.pop(registered_device, None)
                         _delete_persistent_history(registered_device)
+
+
+async def diagnostics_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Private Unix-socket RPC; never exposed on the network listener."""
+    response: dict
+    try:
+        raw = await asyncio.wait_for(reader.readline(), timeout=3.0)
+        if not raw or len(raw) > 1024:
+            response = {"status": "error", "reason": "request_size"}
+        else:
+            request = json.loads(raw)
+            if not isinstance(request, dict) or request.get("command") != "selftest":
+                response = {"status": "error", "reason": "command_invalid"}
+            else:
+                device_id = request.get("device_id")
+                if device_id is None:
+                    active = list(ACTIVE_SESSIONS)
+                    device_id = active[0] if len(active) == 1 else None
+                if not isinstance(device_id, str) or device_id not in TOKENS:
+                    response = {"status": "error", "reason": "device_invalid"}
+                else:
+                    session = ACTIVE_SESSIONS.get(device_id)
+                    if session is None:
+                        response = {"status": "offline", "device_id": device_id}
+                    else:
+                        response = await session.run_hardware_diagnostics()
+                        response["device_id"] = device_id
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+        response = {"status": "error", "reason": "request_timeout"}
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        response = {"status": "error", "reason": "invalid_json"}
+    except Exception as exc:
+        LOG.warning("diagnostics rpc failed reason=%s", type(exc).__name__)
+        response = {"status": "error", "reason": "internal_error"}
+    try:
+        writer.write((json.dumps(response, separators=(",", ":")) + "\n").encode())
+        await writer.drain()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def start_diagnostics_socket() -> asyncio.AbstractServer:
+    path = os.path.abspath(DIAGNOSTICS_SOCKET)
+    os.makedirs(os.path.dirname(path), mode=0o750, exist_ok=True)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(info.st_mode):
+            raise RuntimeError("diagnostics socket path exists and is not a socket")
+        os.unlink(path)
+    server = await asyncio.start_unix_server(diagnostics_client, path=path, limit=1024)
+    os.chmod(path, 0o660)
+    LOG.info("local diagnostics socket ready path=%s mode=0660", path)
+    return server
 
 
 def process_request(connection: ServerConnection, request: Request) -> Response | None:
@@ -1733,6 +1850,7 @@ async def main() -> None:
     DOUBAO_CONFIGURED = bool(os.environ.get("DOUBAO_API_KEY"))
     if not DOUBAO_CONFIGURED:
         raise ProviderNotConfigured("DOUBAO_API_KEY is required")
+    diagnostics_server = await start_diagnostics_socket()
     async with serve(
         handler,
         host,
@@ -1744,7 +1862,15 @@ async def main() -> None:
         process_request=process_request,
     ):
         LOG.info("bridge listening on loopback port=%d route=/c152/v1/stream", port)
-        await asyncio.Future()
+        try:
+            await asyncio.Future()
+        finally:
+            diagnostics_server.close()
+            await diagnostics_server.wait_closed()
+            try:
+                os.unlink(DIAGNOSTICS_SOCKET)
+            except FileNotFoundError:
+                pass
 
 
 if __name__ == "__main__":

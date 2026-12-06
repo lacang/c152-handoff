@@ -6,7 +6,6 @@
 #if defined(ARDUINO)
 #include <esp_heap_caps.h>
 #endif
-#include "fonts/vlw_num_light.h"
 #include "fonts/vlw_num_small.h"
 #include "fonts/vlw_cjk_title.h"
 #include "fonts/vlw_cjk_title_mid.h"
@@ -201,6 +200,29 @@ void drawRipple(LGFX_Sprite& c, float deg, float t, const Brain& tint) {
     arc(c, steps[i][0], steps[i][1], deg - spread + 360.f, deg + spread + 360.f, col(mix, fade * gains[i]));
 }
 
+// Keep the whole notice inside the circular glass. At y=28, the right side of
+// a 480 px canvas is outside the physical display's circle, so the old top-edge
+// placement clipped most of the text even though the sprite coordinates were
+// valid. This safe-area rectangle also bounds the dirty-region restore/push.
+face::Rect brainToastRect() { return {190, 64, 391, 130}; }
+
+void drawBrainToast(LGFX_Sprite& c, int brain) {
+  if (brain < 0 || brain >= kBrainCount) return;
+  const Brain& b = kBrains[brain];
+  c.loadFont(vlw_cjk_title_mid);
+  c.setTextSize(0.62f);
+  const int text_w = c.textWidth(b.name);
+  const int w = text_w + 30 > 192 ? 192 : text_w + 30;
+  const int x = kCx + 150 - w;
+  const int y = 72, h = 46;
+  c.fillRoundRect(x, y, w, h, 23, rgb(12, 12, 14));
+  c.drawRoundRect(x, y, w, h, 23, col(b, 0.78f));
+  c.setTextDatum(textdatum_t::middle_center);
+  c.setTextColor(col(b, 1.f));
+  c.drawString(b.name, x + w / 2, y + h / 2);
+  c.unloadFont();
+}
+
 // ---------------------------------------------------------------- voice light
 bool voiceLightBegin() {
   if (g_light) return true;
@@ -339,11 +361,18 @@ void draw_volume_screen(LGFX_Sprite& c, const SettingsView& v, float k, float of
   drawSpeaker(c, kCx, kSpeakerY + oy, 1.05f, col(kInk2, k));
   char num[8];
   snprintf(num, sizeof(num), "%d", v.volume_pct);
-  c.loadFont(vlw_num_light);
-  c.setTextDatum(textdatum_t::baseline_center);
+  // Keep this frequently redrawn, animated value on M5GFX's built-in font.
+  // The large VLW font previously crashed in PointerWrapper::read while the
+  // volume screen was animating (captured C152 core: draw_volume_screen ->
+  // VLWfont::drawChar -> PointerWrapper::read). The native 7-segment font
+  // avoids that flash-backed variable-length read path and suits a number.
+  c.setFont(&fonts::Font7);
+  c.setTextSize(2);
+  c.setTextDatum(textdatum_t::middle_center);
   c.setTextColor(col(kInk, k));
   c.drawString(num, kCx, kNumBase + oy);
-  c.unloadFont();
+  c.setTextSize(1);
+  c.setFont(&fonts::Font0);
 }
 }  // namespace
 
@@ -421,6 +450,12 @@ void voiceOverlayFn(const face::Rect& eye_area, bool full, void* ctx) {
     else if (n.glyph == 2) drawWifiOff(c, kCx, kGlyphY);
     drawBattery(c, n.battery, n.charging, kBatteryY, n.battery_fade);
     add(bottom);
+  }
+  if (full || n.toast_brain != d.toast_brain) {
+    const face::Rect toast = brainToastRect();
+    face::restore(toast);
+    drawBrainToast(c, n.toast_brain);
+    add(toast);
   }
   const bool active = n.ripple_t < 1.f, was = d.ripple_t < 1.f;
   if (active || was) {

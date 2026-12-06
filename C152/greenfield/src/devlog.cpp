@@ -48,7 +48,13 @@ const char* devlog_boot_id() { return boot_id; }
 
 void devlog_line(const char* line) {
   if (line == nullptr) return;
-  Serial.println(line);
+  // Native USB CDC writes can wait seconds when no serial monitor has opened
+  // the port or its TX buffer is full. The ring is the authoritative log path;
+  // mirror to USB only when a reader is connected and the whole line fits.
+  const size_t serial_bytes = strlen(line) + 2;
+  if (Serial && Serial.availableForWrite() >= static_cast<int>(serial_bytes)) {
+    Serial.println(line);
+  }
   push(line);
 }
 

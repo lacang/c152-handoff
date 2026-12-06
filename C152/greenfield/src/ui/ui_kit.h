@@ -68,6 +68,8 @@ void drawFallback(lgfx::LGFXBase& d, int cx, int cy, int brain, int battery, boo
 // ---- edge ripple for physical buttons
 face::Rect rippleRect(float deg);
 void drawRipple(LGFX_Sprite& c, float deg, float t, const Brain& tint);  // t 0..1
+face::Rect brainToastRect();
+void drawBrainToast(LGFX_Sprite& c, int brain);
 
 // ---- voice light: a crescent of brain-coloured light on the bottom rim that
 // breathes with the microphone / speaker level. Replaces the static rim glow.
@@ -108,6 +110,7 @@ struct VoiceOverlay {
   float ripple_deg = kBtnADeg;
   float ripple_t = 1.f;      // 0..1 progress, >=1 = inactive
   int brain = 0;
+  int toast_brain = -1;      // transient route confirmation on the home face
 };
 struct VoiceCompose {
   LGFX_Sprite* canvas = nullptr;

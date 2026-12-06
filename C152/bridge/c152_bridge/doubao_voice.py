@@ -124,10 +124,13 @@ class DoubaoDuplex:
             )
         return event
 
-    async def receive(self) -> dict[str, Any]:
+    async def receive(self, *, continuous: bool = False) -> dict[str, Any]:
         if self.pending_events:
             return self.pending_events.popleft()
-        return await self._receive_wire()
+        # A finite PTT turn must not wait forever if Seeduplex stops replying.
+        # Continuous listening deliberately keeps its provider session idle
+        # between utterances, so only that mode disables the inactivity timer.
+        return await self._receive_wire(timeout=None if continuous else self.timeout)
 
     async def start(self, mode: str) -> None:
         self.phase = "session_create"

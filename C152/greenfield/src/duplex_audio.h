@@ -14,6 +14,12 @@ class C152DuplexAudio {
   bool microphoneEnabled() const;
   void setVolumeStep(uint8_t step);
   bool playbackActive() const;
+  bool startDiagnosticMicProbe(uint16_t duration_ms);
+  bool diagnosticMicProbeDone() const;
+  void diagnosticMicProbeResult(uint32_t& samples, uint32_t& rms, uint32_t& peak) const;
+  bool startDiagnosticTone(uint16_t duration_ms);
+  bool diagnosticToneDone() const;
+  uint32_t diagnosticToneSamples() const;
   void submitAmbient(const int16_t* pcm, size_t samples);
   void clearAmbient();
   // UI-only level meters (0..255): AEC-cleaned mic and played-back TTS.

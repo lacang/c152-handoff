@@ -1,5 +1,6 @@
 #include "bridge_client.h"
 #include "devlog.h"
+#include "duplex_audio.h"
 
 #include <ArduinoJson.h>
 #include <esp_websocket_client.h>
@@ -53,8 +54,20 @@ char session_id[64] = "";
 char current_mode[12] = "companion";
 constexpr const char* kChatModels[] = {"companion", "feiyu", "hermes", "codex"};
 constexpr size_t kChatModelCount = sizeof(kChatModels) / sizeof(kChatModels[0]);
+// Keep physical-button cycling in the same order as the on-screen brain
+// selector (companion, Hermes, Feiyu, Codex). The index table above is used
+// for name lookup and must not define the user-facing cycle order.
+constexpr const char* kChatCycleModels[] = {"companion", "hermes", "feiyu", "codex"};
 bool chat_available[kChatModelCount] = {};
 size_t selected_chat = 0;
+char pending_mode[12] = "";
+char queued_mode[12] = "";
+uint32_t pending_mode_since_ms = 0;
+uint32_t pending_mode_event_id = 0;
+constexpr uint32_t kModeAckTimeoutMs = 5000;
+portMUX_TYPE diagnostic_mux = portMUX_INITIALIZER_UNLOCKED;
+char pending_diagnostic_id[37] = "";
+bool diagnostic_request_pending = false;
 
 size_t chatModelIndex(const char* name) {
   for (size_t i = 0; i < kChatModelCount; ++i) {
@@ -73,7 +86,7 @@ std::atomic<uint32_t> socket_disconnected_at_ms{0};
 bool session_ready = false;
 std::atomic<bool> turn_active{false};
 std::atomic<bool> tts_active{false};
-bool turn_ending = false;
+std::atomic<bool> turn_ending{false};
 std::atomic<bool> continuous_listen{false};
 std::atomic<bool> continuous_ready{false};
 uint32_t reconnect_count = 0;
@@ -134,6 +147,70 @@ bool send_text(const String& message) {
   return esp_websocket_client_send_text(socket_client, message.c_str(),
                                         static_cast<int>(message.length()),
                                         pdMS_TO_TICKS(750)) == static_cast<int>(message.length());
+}
+
+bool request_chat_model(const char* mode) {
+  const size_t next = chatModelIndex(mode ? mode : "");
+  if (!session_ready || next >= kChatModelCount || !chat_available[next]) return false;
+  if (pending_mode[0] != '\0') {
+    if (strcmp(mode, pending_mode) == 0) queued_mode[0] = '\0';
+    else snprintf(queued_mode, sizeof(queued_mode), "%s", mode);
+    snprintf(status_line, sizeof(status_line), "正在切换大脑");
+    return true;
+  }
+  if (strcmp(mode, current_mode) == 0) return true;
+
+  StaticJsonDocument<256> message;
+  message["type"] = "mode.set";
+  message["session_id"] = session_id;
+  const uint32_t request_id = event_sequence++;
+  message["event_id"] = request_id;
+  message["timestamp_ms"] = millis();
+  message["mode"] = mode;
+  String encoded;
+  serializeJson(message, encoded);
+  snprintf(pending_mode, sizeof(pending_mode), "%s", mode);
+  pending_mode_since_ms = millis();
+  pending_mode_event_id = request_id;
+  if (!send_text(encoded)) {
+    pending_mode[0] = '\0';
+    pending_mode_since_ms = 0;
+    pending_mode_event_id = 0;
+    snprintf(status_line, sizeof(status_line), "大脑切换发送失败");
+    DEVLOG("MODE_SET_FAILED mode=%s event=%lu reason=send", mode,
+           static_cast<unsigned long>(request_id));
+    return false;
+  }
+  snprintf(status_line, sizeof(status_line), "正在切换大脑");
+  DEVLOG("MODE_SET_REQUEST mode=%s event=%lu", mode,
+         static_cast<unsigned long>(request_id));
+  return true;
+}
+
+void complete_chat_model_change(const char* mode, int32_t request_id) {
+  const size_t index = chatModelIndex(mode ? mode : "");
+  if (index >= kChatModelCount || !chat_available[index]) return;
+  if (pending_mode[0] != '\0' &&
+      ((request_id >= 0 && static_cast<uint32_t>(request_id) != pending_mode_event_id) ||
+       strcmp(mode, pending_mode) != 0)) {
+    DEVLOG("MODE_SET_ACK_IGNORED mode=%s pending=%s event=%ld expected=%lu", mode, pending_mode,
+           static_cast<long>(request_id), static_cast<unsigned long>(pending_mode_event_id));
+    return;
+  }
+  snprintf(current_mode, sizeof(current_mode), "%s", kChatModels[index]);
+  selected_chat = index;
+  if (pending_mode[0] != '\0' && strcmp(mode, pending_mode) == 0) {
+    DEVLOG("MODE_SET_CONFIRMED mode=%s", mode);
+    pending_mode[0] = '\0';
+    pending_mode_since_ms = 0;
+    pending_mode_event_id = 0;
+    snprintf(status_line, sizeof(status_line), "模式已确认");
+    if (queued_mode[0] != '\0' && strcmp(queued_mode, current_mode) == 0) queued_mode[0] = '\0';
+  } else if (pending_mode[0] != '\0') {
+    DEVLOG("MODE_SET_ACK mode=%s pending=%s", mode, pending_mode);
+  } else if (pending_mode[0] == '\0') {
+    DEVLOG("MODE_SET_CONFIRMED mode=%s source=unsolicited", mode);
+  }
 }
 
 bool send_binary(const uint8_t* data, size_t length) {
@@ -466,6 +543,9 @@ void C152BridgeClient::openUsbSetup() {
   WiFi.disconnect(false, false);
   network_started = socket_started = false;
   session_ready = false;
+  pending_mode[0] = queued_mode[0] = '\0';
+  pending_mode_since_ms = 0;
+  pending_mode_event_id = 0;
   socket_connected = false;
   hello_pending = false;
   provisioning = true;
@@ -484,6 +564,14 @@ void C152BridgeClient::loop() {
     return;
   }
   if (!network_started) return;
+  if (session_ready && pending_mode[0] != '\0' &&
+      millis() - pending_mode_since_ms >= kModeAckTimeoutMs) {
+    DEVLOG("MODE_SET_TIMEOUT requested=%s confirmed=%s", pending_mode, current_mode);
+    pending_mode[0] = queued_mode[0] = '\0';
+    pending_mode_since_ms = 0;
+    pending_mode_event_id = 0;
+    snprintf(status_line, sizeof(status_line), "大脑切换未确认");
+  }
   if (WiFi.status() != WL_CONNECTED) {
     const int wifi_status = static_cast<int>(WiFi.status());
     if (wifi_status != last_wifi_status) {
@@ -495,6 +583,9 @@ void C152BridgeClient::loop() {
       DEVLOG("BRIDGE_WAIT_WIFI status=%d\n", wifi_status);
     }
     session_ready = false;
+    pending_mode[0] = queued_mode[0] = '\0';
+    pending_mode_since_ms = 0;
+    pending_mode_event_id = 0;
     socket_connected = false;
     turn_active = false;
     continuous_listen = false;
@@ -530,6 +621,12 @@ void C152BridgeClient::loop() {
   if (!time_sync_ready) {
     time_sync_ready = true;
     devlog_line("BRIDGE_TIME_SYNC_READY");
+  }
+  if (session_ready && pending_mode[0] == '\0' && queued_mode[0] != '\0') {
+    char next_mode[sizeof(queued_mode)];
+    snprintf(next_mode, sizeof(next_mode), "%s", queued_mode);
+    queued_mode[0] = '\0';
+    request_chat_model(next_mode);
   }
   if (socket_started && !socket_connected) {
     const uint32_t now = millis();
@@ -662,11 +759,11 @@ void C152BridgeClient::loop() {
   size_t batch_count = 0;
   uint32_t batch_sequence = 0;
   portENTER_CRITICAL(&queue_mux);
-  // PTT can amortize TLS writes across a larger batch because the user waits
-  // for key release before recognition. Continuous listening is latency
-  // sensitive: cap its uplink burst at two 40 ms frames so server VAD and
-  // barge-in do not sit behind the normal 640 ms PTT batch threshold.
-  const size_t max_batch_frames = continuous_listen.load() ? 2 : kMaxBatchFrames;
+  // The websocket sender and display renderer share the main loop. A two-frame
+  // continuous batch could not keep up when a face frame took 70–100 ms, so the
+  // queue overflowed despite the independent microphone task. Four 40 ms
+  // frames amortize TLS writes and still bound added batching latency to 160 ms.
+  const size_t max_batch_frames = kMaxBatchFrames;
   if (tx_count >= max_batch_frames || (turn_ending && tx_count > 0)) {
     batch_count = min(tx_count, max_batch_frames);
     batch_sequence = tx_sequence;
@@ -744,6 +841,9 @@ void C152BridgeClient::loop() {
 }
 
 bool C152BridgeClient::ready() const { return session_ready; }
+bool C152BridgeClient::modeChangePending() const {
+  return pending_mode[0] != '\0' || queued_mode[0] != '\0';
+}
 bool C152BridgeClient::turnActive() const { return turn_active; }
 bool C152BridgeClient::ttsActive() const { return tts_active; }
 bool C152BridgeClient::ttsPending() const {
@@ -763,7 +863,7 @@ bool C152BridgeClient::errorNoticeActive() const {
 }
 
 bool C152BridgeClient::startTurn(const char* brain, const char* input_mode) {
-  if (!session_ready || turn_active || disconnect_pending) return false;
+  if (!session_ready || turn_active || disconnect_pending || modeChangePending()) return false;
   clear_queues();
   make_turn_id();
   tx_sequence = rx_sequence = 0;
@@ -811,7 +911,7 @@ bool C152BridgeClient::startTurn(const char* brain, const char* input_mode) {
 }
 
 bool C152BridgeClient::startListening(const char* brain) {
-  if (!session_ready || turn_active || disconnect_pending || brain == nullptr) return false;
+  if (!session_ready || turn_active || disconnect_pending || modeChangePending() || brain == nullptr) return false;
   clear_queues();
   make_turn_id();
   tx_sequence = rx_sequence = 0;
@@ -838,7 +938,12 @@ bool C152BridgeClient::startListening(const char* brain) {
   message["timestamp_ms"] = millis();
   String encoded;
   serializeJson(message, encoded);
-  if (!send_text(encoded)) {
+  const uint32_t send_started_ms = millis();
+  const bool send_ok = send_text(encoded);
+  DEVLOG("LISTEN_CONTROL_SEND ok=%u elapsed_ms=%lu",
+         send_ok ? 1 : 0,
+         static_cast<unsigned long>(millis() - send_started_ms));
+  if (!send_ok) {
     continuous_listen = false;
     continuous_ready = false;
     turn_active = false;
@@ -854,22 +959,31 @@ bool C152BridgeClient::startListening(const char* brain) {
 
 void C152BridgeClient::stopListening() {
   if (!turn_active || !continuous_listen || turn_ending) return;
-  turn_ending = true;
+  DuplexAudio.setMicrophoneEnabled(false);
+  // Stop accepting new PCM before trimming the backlog. The latest frames are
+  // the useful speech tail; discard older queued audio so listen.stop cannot
+  // be starved behind more than a second of stale data.
+  turn_ending.store(true, std::memory_order_release);
   portENTER_CRITICAL(&queue_mux);
+  constexpr size_t kKeepBeforeStop = kMaxBatchFrames - 1;
+  size_t dropped = 0;
+  while (tx_count > kKeepBeforeStop) {
+    tx_tail = (tx_tail + 1) % kTxQueueSlots;
+    --tx_count;
+    ++dropped;
+  }
   if (tx_partial_count > 0) {
     memset(tx_partial + tx_partial_count, 0, (kFrameSamples - tx_partial_count) * sizeof(int16_t));
-    if (tx_count == kTxQueueSlots) {
-      tx_overflow = true;
-      ++tx_overflow_events;
-    } else {
-      memcpy(tx_queue[tx_head], tx_partial, kFrameBytes);
-      tx_head = (tx_head + 1) % kTxQueueSlots;
-      ++tx_count;
-      if (tx_count > tx_queue_high_water) tx_queue_high_water = tx_count;
-    }
+    memcpy(tx_queue[tx_head], tx_partial, kFrameBytes);
+    tx_head = (tx_head + 1) % kTxQueueSlots;
+    ++tx_count;
+    if (tx_count > tx_queue_high_water) tx_queue_high_water = tx_count;
     tx_partial_count = 0;
   }
+  const size_t kept = tx_count;
   portEXIT_CRITICAL(&queue_mux);
+  DEVLOG("LISTEN_STOP_QUEUE kept=%u dropped=%u", static_cast<unsigned>(kept),
+         static_cast<unsigned>(dropped));
   snprintf(status_line, sizeof(status_line), "正在关闭麦克风");
 }
 
@@ -877,22 +991,7 @@ bool C152BridgeClient::continuousListening() const { return continuous_listen.lo
 bool C152BridgeClient::continuousListeningReady() const { return continuous_ready.load(); }
 
 void C152BridgeClient::setMode(const char* mode) {
-  if (strcmp(mode, "companion") != 0 && strcmp(mode, "feiyu") != 0 && strcmp(mode, "hermes") != 0 &&
-      strcmp(mode, "codex") != 0) return;
-  snprintf(current_mode, sizeof(current_mode), "%s", mode);
-  selected_chat = chatModelIndex(mode);
-  if (session_ready) {
-    StaticJsonDocument<192> message;
-    message["type"] = "mode.set";
-    message["session_id"] = session_id;
-    message["event_id"] = event_sequence++;
-    message["timestamp_ms"] = millis();
-    message["mode"] = current_mode;
-    String encoded;
-    serializeJson(message, encoded);
-    send_text(encoded);
-  }
-  if (session_ready) snprintf(status_line, sizeof(status_line), "模式已切换");
+  request_chat_model(mode);
 }
 
 const char* C152BridgeClient::chatModelText() const {
@@ -903,21 +1002,22 @@ const char* C152BridgeClient::chatModelText() const {
 
 void C152BridgeClient::cycleChatModel() {
   if (!session_ready) return;
-  const size_t current = chatModelIndex(current_mode);
+  const char* base_mode = queued_mode[0] != '\0' ? queued_mode
+                           : pending_mode[0] != '\0' ? pending_mode
+                                                     : current_mode;
+  size_t current_cycle = kChatModelCount;
+  for (size_t i = 0; i < kChatModelCount; ++i) {
+    if (strcmp(base_mode, kChatCycleModels[i]) == 0) {
+      current_cycle = i;
+      break;
+    }
+  }
+  if (current_cycle >= kChatModelCount) return;
   for (size_t offset = 1; offset <= kChatModelCount; ++offset) {
-    const size_t next = (current + offset) % kChatModelCount;
-    if (!chat_available[next] || next == current) continue;
-    StaticJsonDocument<256> message;
-    message["type"] = "mode.set";
-    message["session_id"] = session_id;
-    message["event_id"] = event_sequence++;
-    message["timestamp_ms"] = millis();
-    message["mode"] = kChatModels[next];
-    snprintf(current_mode, sizeof(current_mode), "%s", kChatModels[next]);
-    selected_chat = next;
-    String encoded;
-    serializeJson(message, encoded);
-    send_text(encoded);
+    const char* next_model = kChatCycleModels[(current_cycle + offset) % kChatModelCount];
+    const size_t next = chatModelIndex(next_model);
+    if (next >= kChatModelCount || !chat_available[next] || strcmp(next_model, base_mode) == 0) continue;
+    request_chat_model(next_model);
     return;
   }
 }
@@ -926,26 +1026,20 @@ bool C152BridgeClient::selectChatModel(const char* model) {
   if (!session_ready || model == nullptr) return false;
   const size_t next = chatModelIndex(model);
   if (next >= kChatModelCount || !chat_available[next]) return false;
-  if (next == chatModelIndex(current_mode)) return true;
-  StaticJsonDocument<256> message;
-  message["type"] = "mode.set";
-  message["session_id"] = session_id;
-  message["event_id"] = event_sequence++;
-  message["timestamp_ms"] = millis();
-  message["mode"] = kChatModels[next];
-  snprintf(current_mode, sizeof(current_mode), "%s", kChatModels[next]);
-  selected_chat = next;
-  String encoded;
-  serializeJson(message, encoded);
-  send_text(encoded);
-  return true;
+  return request_chat_model(kChatModels[next]);
 }
 
 void C152BridgeClient::pushPcm(const int16_t* samples, size_t count) {
   if (tx_queue == nullptr) return;
-  if (!turn_active || samples == nullptr) return;
+  if (!turn_active || turn_ending.load(std::memory_order_acquire) || samples == nullptr) return;
   size_t offset = 0;
   portENTER_CRITICAL(&queue_mux);
+  // stopListening() may have run after the fast-path check but before this
+  // critical section. Never refill a queue after the user has closed the mic.
+  if (turn_ending.load(std::memory_order_acquire)) {
+    portEXIT_CRITICAL(&queue_mux);
+    return;
+  }
   while (offset < count) {
     const size_t copy_count = min(kFrameSamples - tx_partial_count, count - offset);
     memcpy(tx_partial + tx_partial_count, samples + offset, copy_count * sizeof(int16_t));
@@ -1054,6 +1148,54 @@ const char* C152BridgeClient::statusText() const { return status_line; }
 const char* C152BridgeClient::textLine() const { return text_line; }
 const char* C152BridgeClient::modeText() const { return current_mode; }
 
+bool C152BridgeClient::takeDiagnosticRequest(C152DiagnosticRequest& request) {
+  bool available = false;
+  portENTER_CRITICAL(&diagnostic_mux);
+  if (diagnostic_request_pending) {
+    snprintf(request.test_id, sizeof(request.test_id), "%s", pending_diagnostic_id);
+    pending_diagnostic_id[0] = '\0';
+    diagnostic_request_pending = false;
+    available = true;
+  }
+  portEXIT_CRITICAL(&diagnostic_mux);
+  return available;
+}
+
+void C152BridgeClient::reportDiagnosticResult(const C152DiagnosticRequest& request,
+                                              const C152DiagnosticResult& result) {
+  if (!session_ready || !socket_connected) return;
+  StaticJsonDocument<768> message;
+  message["type"] = "diagnostics.result";
+  message["session_id"] = session_id;
+  message["event_id"] = event_sequence++;
+  message["timestamp_ms"] = millis();
+  message["test_id"] = request.test_id;
+  message["status"] = result.status;
+  message["face_ready"] = result.face_ready;
+  message["audio_ready"] = result.audio_ready;
+  message["mic_enabled"] = result.mic_enabled;
+  message["mic_probe_samples"] = result.mic_samples;
+  message["mic_probe_rms"] = result.mic_rms;
+  message["mic_probe_peak"] = result.mic_peak;
+  message["speaker_samples"] = result.speaker_samples;
+  message["speaker_path"] = "i2s_write_only";
+  message["haptic_supported"] = result.haptic_supported;
+  message["haptic_commanded"] = result.haptic_commanded;
+  message["button_a_sampled"] = result.button_a_sampled;
+  message["button_b_sampled"] = result.button_b_sampled;
+  message["touch_sample_count"] = result.touch_sample_count;
+  message["free_heap"] = result.free_heap;
+  message["free_psram"] = result.free_psram;
+  String encoded;
+  serializeJson(message, encoded);
+  const bool sent = send_text(encoded);
+  DEVLOG("DIAG_RESULT id=%.8s status=%s sent=%u face=%u audio=%u mic_n=%lu mic_rms=%lu spk_n=%lu haptic=%u",
+         request.test_id, result.status, sent ? 1 : 0, result.face_ready ? 1 : 0,
+         result.audio_ready ? 1 : 0, static_cast<unsigned long>(result.mic_samples),
+         static_cast<unsigned long>(result.mic_rms), static_cast<unsigned long>(result.speaker_samples),
+         result.haptic_commanded ? 1 : 0);
+}
+
 bool C152BridgeClient::sendControl(const char* type, uint32_t hold_ms,
                                    uint32_t record_requests, uint32_t callback_blocks,
                                    uint32_t captured_samples, uint32_t callback_span_ms,
@@ -1103,6 +1245,9 @@ void C152BridgeClient::onEvent(uint8_t type, uint8_t* payload, size_t length) {
     socket_connected = true;
     socket_disconnected_at_ms = 0;
     session_ready = false;
+    pending_mode[0] = queued_mode[0] = '\0';
+    pending_mode_since_ms = 0;
+    pending_mode_event_id = 0;
     hello_pending = true;
     ++reconnect_count;
     DEVLOG("BRIDGE_SOCKET_CONNECTED n=%lu rssi=%d heap=%lu", static_cast<unsigned long>(reconnect_count),
@@ -1113,6 +1258,9 @@ void C152BridgeClient::onEvent(uint8_t type, uint8_t* payload, size_t length) {
     uint32_t first_disconnect = 0;
     socket_disconnected_at_ms.compare_exchange_strong(first_disconnect, millis());
     session_ready = false;
+    pending_mode[0] = queued_mode[0] = '\0';
+    pending_mode_since_ms = 0;
+    pending_mode_event_id = 0;
     hello_pending = false;
     turn_active = turn_ending = false;
     continuous_listen = false;
@@ -1171,6 +1319,25 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
   }
   const char* type = message["type"] | "";
   const char* message_turn = message["turn_id"] | "";
+  if (strcmp(type, "diagnostics.run") == 0) {
+    const char* requested_session = message["session_id"] | "";
+    const char* test_id = message["test_id"] | "";
+    const char* profile = message["profile"] | "";
+    uint8_t parsed_id[16];
+    if (!session_ready || strcmp(requested_session, session_id) != 0 ||
+        strcmp(profile, "safe_hardware") != 0 || !parse_uuid(test_id, parsed_id)) {
+      DEVLOG("DIAG_REQUEST_REJECT reason=invalid_session_profile_or_id");
+      return;
+    }
+    portENTER_CRITICAL(&diagnostic_mux);
+    if (!diagnostic_request_pending) {
+      snprintf(pending_diagnostic_id, sizeof(pending_diagnostic_id), "%s", test_id);
+      diagnostic_request_pending = true;
+    }
+    portEXIT_CRITICAL(&diagnostic_mux);
+    DEVLOG("DIAG_REQUEST_ACCEPT id=%.8s", test_id);
+    return;
+  }
   if (strcmp(type, "asr.partial") != 0 && strcmp(type, "assistant.text.delta") != 0) {
     DEVLOG("RX type=%s turn=%.8s stm=%.8s code=%s", type, message_turn,
            static_cast<const char*>(message["stream_id"] | ""),
@@ -1206,9 +1373,10 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
     const size_t current = chatModelIndex(current_mode);
     if (current >= kChatModelCount || !chat_available[current]) {
       for (size_t i = 0; i < kChatModelCount; ++i) {
-        if (chat_available[i]) {
-          snprintf(current_mode, sizeof(current_mode), "%s", kChatModels[i]);
-          selected_chat = i;
+        const size_t candidate = chatModelIndex(kChatCycleModels[i]);
+        if (candidate < kChatModelCount && chat_available[candidate]) {
+          snprintf(current_mode, sizeof(current_mode), "%s", kChatCycleModels[i]);
+          selected_chat = candidate;
           break;
         }
       }
@@ -1223,21 +1391,23 @@ void C152BridgeClient::processControl(const uint8_t* payload, size_t length) {
     const char* value = strcmp(type, "mode.updated") == 0
                             ? (message["mode"] | "")
                             : (message["model"] | "");
-    const size_t index = chatModelIndex(value);
-    if (index < kChatModelCount && chat_available[index]) {
-      selected_chat = index;
-      snprintf(current_mode, sizeof(current_mode), "%s", kChatModels[index]);
-    }
+    complete_chat_model_change(value, message["request_event_id"] | -1);
   } else if (strcmp(type, "turn.accepted") == 0) {
     snprintf(status_line, sizeof(status_line), "正在处理");
   } else if (strcmp(type, "listen.accepted") == 0 || strcmp(type, "listen.ready") == 0) {
     const char* received_stream = message["stream_id"] | "";
-    if (strcmp(received_stream, turn_id) != 0) return;
+    if (strcmp(received_stream, turn_id) != 0) {
+      DEVLOG("LISTEN_ACK_REJECT type=%s got=%.8s expected=%.8s", type,
+             received_stream, turn_id);
+      return;
+    }
     if (strcmp(type, "listen.ready") == 0) {
       continuous_ready = true;
       snprintf(status_line, sizeof(status_line), "麦克风已开启");
+      DEVLOG("LISTEN_READY_ACCEPT stream=%.8s", received_stream);
     } else {
       snprintf(status_line, sizeof(status_line), "正在连接语音服务");
+      DEVLOG("LISTEN_ACCEPTED stream=%.8s", received_stream);
     }
   } else if (strcmp(type, "listen.stopped") == 0) {
     if (strcmp(message["stream_id"] | "", turn_id) != 0) return;

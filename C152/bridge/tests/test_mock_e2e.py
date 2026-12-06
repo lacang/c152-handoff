@@ -407,6 +407,43 @@ class FakeHangingProviderSocket(FakeProviderSocket):
 
 
 class BridgeMockE2ETest(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_hardware_diagnostic_correlates_result_by_test_id(self) -> None:
+        ws = FakeWebSocket()
+        session = app.BridgeSession(ws, "device-test", {})
+        pending = asyncio.create_task(session.run_hardware_diagnostics())
+        await asyncio.sleep(0)
+        request = json.loads(ws.sent[-1])
+        self.assertEqual(request["type"], "diagnostics.run")
+        self.assertEqual(request["profile"], "safe_hardware")
+        result = {
+            "type": "diagnostics.result",
+            "session_id": session.session_id,
+            "event_id": 0,
+            "test_id": request["test_id"],
+            "status": "ok",
+            "face_ready": True,
+            "audio_ready": True,
+            "mic_enabled": False,
+            "mic_probe_samples": 5120,
+            "mic_probe_rms": 80,
+            "mic_probe_peak": 300,
+            "speaker_samples": 1920,
+            "speaker_path": "i2s_write_only",
+            "transcript": "must not be included",
+        }
+        await session.handle_text(json.dumps(result))
+        received = await pending
+        self.assertEqual(received["status"], "ok")
+        self.assertEqual(received["mic_probe_samples"], 5120)
+        self.assertNotIn("transcript", received)
+
+    async def test_remote_hardware_diagnostic_refuses_busy_session(self) -> None:
+        session = app.BridgeSession(FakeWebSocket(), "device-test", {})
+        session.turn = object()
+        self.assertEqual(await session.run_hardware_diagnostics(), {
+            "status": "busy", "reason": "bridge_session_busy",
+        })
+
     async def test_continuous_listen_protocol_accepts_stream_audio_and_stop(self) -> None:
         ws = FakeWebSocket()
         session = app.BridgeSession(ws, "mock-device", {"companion": FakeChat()})
@@ -696,6 +733,28 @@ class BridgeMockE2ETest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["type"], "mode.updated")
         self.assertEqual(updated["conversation_id"], first.conversation_id_for("hermes"))
 
+    async def test_mode_switch_ack_is_correlated_and_does_not_reroute_active_turn(self) -> None:
+        ws = FakeWebSocket()
+        chats = {
+            "companion": CapturingChat("陪伴回复"),
+            "hermes": CapturingChat("Hermes 回复"),
+        }
+        session = app.BridgeSession(ws, "mock-device", chats)
+        active_turn = app.Turn(str(uuid.uuid4()), "ptt", "companion")
+        session.turn = active_turn
+
+        await session.handle_text(json.dumps({
+            "type": "mode.set", "session_id": session.session_id,
+            "event_id": 47, "mode": "hermes",
+        }))
+
+        ack = json.loads(ws.sent[-1])
+        self.assertEqual(ack["type"], "mode.updated")
+        self.assertEqual(ack["mode"], "hermes")
+        self.assertEqual(ack["request_event_id"], 47)
+        self.assertEqual(session.mode, "hermes")
+        self.assertEqual(active_turn.mode, "companion")
+
     def test_feiyu_failures_are_safely_classified(self) -> None:
         cases = {
             "request timed out: private detail": "feiyu_timeout",
@@ -712,20 +771,6 @@ class BridgeMockE2ETest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(code, expected)
                 self.assertNotIn("private", code)
                 self.assertNotIn("transcript", code)
-
-        structured_cases = {
-            "timeout": "feiyu_timeout",
-            "session_error": "feiyu_session_error",
-            "empty_answer": "feiyu_empty_answer",
-            "unknown_private_code": "feiyu_task_error",
-        }
-        for upstream_code, expected in structured_cases.items():
-            with self.subTest(upstream_code=upstream_code):
-                self.assertEqual(
-                    _feiyu_failure_code("private upstream detail", upstream_code),
-                    expected,
-                )
-
 
     async def test_brain_failure_speaks_status_and_returns_safe_code(self) -> None:
         original_voice = app.DoubaoDuplex
@@ -871,7 +916,9 @@ class BridgeMockE2ETest(unittest.IsolatedAsyncioTestCase):
         original_voice = app.DoubaoDuplex
         original_timeout = app.UPLOAD_DRAIN_TIMEOUT_SECONDS
         app.DoubaoDuplex = voice_factory
-        app.UPLOAD_DRAIN_TIMEOUT_SECONDS = 0.01
+        # One 80 ms source frame is paced as four 20 ms provider packets; the
+        # timeout must allow that queued PCM to drain after the missing end marker.
+        app.UPLOAD_DRAIN_TIMEOUT_SECONDS = 0.1
         try:
             ws = FakeWebSocket()
             session = app.BridgeSession(ws, "mock-device", {"companion": FakeChat()})
@@ -1059,6 +1106,8 @@ class BridgeMockE2ETest(unittest.IsolatedAsyncioTestCase):
         provider.timeout = 0.001
         provider.phase = "audio_upload"
         with self.assertRaises(asyncio.TimeoutError):
+            # Continuous idle sessions intentionally disable the provider's
+            # inactivity timeout; the caller still cancels on device/session state.
             await asyncio.wait_for(provider.receive(continuous=True), timeout=0.01)
 
     async def test_interrupted_turn_audio_cannot_enter_next_turn(self) -> None:

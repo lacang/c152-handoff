@@ -1,6 +1,7 @@
 // C152 face module: 3D spherical SDF pill eyes for M5GFX (RGB565 canvas).
 // See face_params.h for credits and tunables.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 #include <M5GFX.h>
@@ -44,6 +45,9 @@ void setPressed(bool pressed);
 // on top of overlays.
 using OverlayFn = void (*)(const Rect& eye_area, bool full, void* ctx);
 Rect update(uint32_t now_ms, bool* full, OverlayFn overlay = nullptr, void* ctx = nullptr);
+// Last update's minimal eye damage windows (at most one per eye). These avoid
+// restoring and transferring the empty gap between the eyes every frame.
+size_t lastDirtyRects(Rect* out, size_t capacity);
 // Copy the background into the whole canvas and redraw the eyes next update().
 void invalidate();
 // Restore an area of the canvas from the background (for overlays).
