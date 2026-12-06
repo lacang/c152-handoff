@@ -1420,6 +1420,11 @@ void loop() {
     if (page == Page::Voice && observed_brain_index >= 0 && active_brain >= 0) {
       brain_toast_index = active_brain;
       brain_toast_until_ms = millis() + 3000;
+      // Tie the home-screen transition to the server-confirmed brain change,
+      // not the button press. Fast taps can be queued or coalesced by Bridge;
+      // animating at confirmation prevents a ripple for a switch that never
+      // actually became active.
+      start_ripple(ui::kBtnBDeg);
       DEVLOG("BRAIN_TOAST brain=%d duration_ms=3000", active_brain);
     }
     observed_brain_index = active_brain;
@@ -1657,7 +1662,6 @@ void loop() {
   } else if (M5.BtnB.wasPressed()) {
     DEVLOG("BUTTON_B event=pressed page=%u bridge=%u\n",
                   static_cast<unsigned>(page), Bridge.ready() ? 1 : 0);
-    if (page == Page::Voice) start_ripple(ui::kBtnBDeg);
     if (page == Page::Apps) {
       settings_view.name.down = true;
       pending_swap_dir = 1;

@@ -200,7 +200,11 @@ void drawRipple(LGFX_Sprite& c, float deg, float t, const Brain& tint) {
     arc(c, steps[i][0], steps[i][1], deg - spread + 360.f, deg + spread + 360.f, col(mix, fade * gains[i]));
 }
 
-face::Rect brainToastRect() { return {264, 20, 467, 82}; }
+// Keep the whole notice inside the circular glass. At y=28, the right side of
+// a 480 px canvas is outside the physical display's circle, so the old top-edge
+// placement clipped most of the text even though the sprite coordinates were
+// valid. This safe-area rectangle also bounds the dirty-region restore/push.
+face::Rect brainToastRect() { return {190, 64, 391, 130}; }
 
 void drawBrainToast(LGFX_Sprite& c, int brain) {
   if (brain < 0 || brain >= kBrainCount) return;
@@ -209,8 +213,8 @@ void drawBrainToast(LGFX_Sprite& c, int brain) {
   c.setTextSize(0.62f);
   const int text_w = c.textWidth(b.name);
   const int w = text_w + 30 > 192 ? 192 : text_w + 30;
-  const int x = kCx + 220 - w;
-  const int y = 28, h = 46;
+  const int x = kCx + 150 - w;
+  const int y = 72, h = 46;
   c.fillRoundRect(x, y, w, h, 23, rgb(12, 12, 14));
   c.drawRoundRect(x, y, w, h, 23, col(b, 0.78f));
   c.setTextDatum(textdatum_t::middle_center);
