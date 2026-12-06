@@ -9,9 +9,12 @@ constexpr int touch_magnitude(int value) { return value < 0 ? -value : value; }
 inline TouchGesture classify_touch(int dx, int dy) {
   const int ax = touch_magnitude(dx);
   const int ay = touch_magnitude(dy);
-  if (ax >= 48 && ax * 5 >= ay * 6) return TouchGesture::HorizontalSwipe;
-  if (ay >= 48 && ay * 5 >= ax * 6) return TouchGesture::VerticalSwipe;
-  if (ax <= 32 && ay <= 32) return TouchGesture::Tap;
+  // The small round panel makes a 48 px threshold unnecessarily difficult to
+  // reach with a short thumb swipe. Preserve a small jitter band for taps,
+  // then accept a clearly dominant axis from 30 px upward.
+  if (ax >= 30 && ax * 10 >= ay * 11) return TouchGesture::HorizontalSwipe;
+  if (ay >= 30 && ay * 10 >= ax * 11) return TouchGesture::VerticalSwipe;
+  if (ax <= 18 && ay <= 18) return TouchGesture::Tap;
   return TouchGesture::Ignore;
 }
 

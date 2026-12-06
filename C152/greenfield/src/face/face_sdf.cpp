@@ -404,8 +404,9 @@ Pose target_for(State s) {
     case State::Concerned:
       p.yaw = -0.12f; p.pitch = 0.06f; p.roll = -0.05f; p.top_lid = 0.28f; p.brow = 0.72f; p.glow = 0.22f; break;
     case State::Mute:
-      // closed, dim, resting
-      p.yaw = 0.08f; p.pitch = -0.04f; p.roll = 0.04f; p.open = 0.13f; p.glow = 0.0f; p.bright = 0.45f; break;
+      // A crossed-microphone glyph already communicates mute. Keep the eyes
+      // relaxed and visible instead of drawing two horizontal closed-eye bars.
+      p.yaw = 0.08f; p.pitch = -0.04f; p.roll = 0.02f; p.open = 0.76f; p.glow = 0.0f; p.bright = 0.72f; break;
     case State::Disconnected:
       // dim, half-closed, looking down and away: waiting, not dead
       p.yaw = 0.f; p.pitch = -0.17f; p.roll = 0.f; p.open = 0.78f; p.glow = 0.0f; p.bright = 0.66f; break;
@@ -422,7 +423,7 @@ void init_springs(const Pose& p) {
 }
 
 float blink_factor(float t) {
-  if (g_state == State::Happy || g_state == State::Sleepy || g_state == State::Mute) return 1.f;
+  if (g_state == State::Happy || g_state == State::Sleepy) return 1.f;
   if (t >= g_blink_at + g_blink_len) {
     if (g_blink_twice) {
       g_blink_twice = false;

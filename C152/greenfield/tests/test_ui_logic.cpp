@@ -6,8 +6,10 @@
 int main() {
   using Gesture = TouchGesture;
   assert(classify_touch(0, 0) == Gesture::Tap);
-  assert(classify_touch(20, 0) == Gesture::Tap);
-  assert(classify_touch(32, 32) == Gesture::Tap);
+  assert(classify_touch(18, 0) == Gesture::Tap);
+  assert(classify_touch(29, 0) == Gesture::Ignore);
+  assert(classify_touch(0, -30) == Gesture::VerticalSwipe);
+  assert(classify_touch(32, 0) == Gesture::HorizontalSwipe);
   assert(classify_touch(48, 0) == Gesture::HorizontalSwipe);
   assert(classify_touch(-80, 10) == Gesture::HorizontalSwipe);
   assert(classify_touch(0, 48) == Gesture::VerticalSwipe);

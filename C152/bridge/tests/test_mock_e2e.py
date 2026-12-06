@@ -407,6 +407,43 @@ class FakeHangingProviderSocket(FakeProviderSocket):
 
 
 class BridgeMockE2ETest(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_hardware_diagnostic_correlates_result_by_test_id(self) -> None:
+        ws = FakeWebSocket()
+        session = app.BridgeSession(ws, "device-test", {})
+        pending = asyncio.create_task(session.run_hardware_diagnostics())
+        await asyncio.sleep(0)
+        request = json.loads(ws.sent[-1])
+        self.assertEqual(request["type"], "diagnostics.run")
+        self.assertEqual(request["profile"], "safe_hardware")
+        result = {
+            "type": "diagnostics.result",
+            "session_id": session.session_id,
+            "event_id": 0,
+            "test_id": request["test_id"],
+            "status": "ok",
+            "face_ready": True,
+            "audio_ready": True,
+            "mic_enabled": False,
+            "mic_probe_samples": 5120,
+            "mic_probe_rms": 80,
+            "mic_probe_peak": 300,
+            "speaker_samples": 1920,
+            "speaker_path": "i2s_write_only",
+            "transcript": "must not be included",
+        }
+        await session.handle_text(json.dumps(result))
+        received = await pending
+        self.assertEqual(received["status"], "ok")
+        self.assertEqual(received["mic_probe_samples"], 5120)
+        self.assertNotIn("transcript", received)
+
+    async def test_remote_hardware_diagnostic_refuses_busy_session(self) -> None:
+        session = app.BridgeSession(FakeWebSocket(), "device-test", {})
+        session.turn = object()
+        self.assertEqual(await session.run_hardware_diagnostics(), {
+            "status": "busy", "reason": "bridge_session_busy",
+        })
+
     async def test_continuous_listen_protocol_accepts_stream_audio_and_stop(self) -> None:
         ws = FakeWebSocket()
         session = app.BridgeSession(ws, "mock-device", {"companion": FakeChat()})
