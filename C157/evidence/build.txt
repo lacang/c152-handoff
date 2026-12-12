@@ -1,0 +1,57 @@
+Orbit Wi-Fi | CoreP4X C157 + A172 | ESP32-P4 | ESP-IDF 6.1.1
+M5GFX 0.3.1 | Panel_sdl | driver=x11 | 480x480
+components/M5GFX/library.properties:version=0.3.1
+components/M5Unified/library.properties:version=0.3.1
+deps/esp-hosted-mcu/idf_component.yml:version: "2.12.9"
+deps/esp_wifi_remote/idf_component.yml:version: 1.4.0
+g++ (Debian 14.2.0-19) 14.2.0
+obj/sdl_main.o: \
+ ../components/M5GFX/examples/PlatformIO_SDL/src/sdl_main.cpp \
+M5GFX SDL linked symbols
+000000000000def0 T lgfx::v1::Panel_sdl::writeImage(unsigned long, unsigned long, unsigned long, unsigned long, lgfx::v1::pixelcopy_t*, bool)
+00000000000045be t lgfx::v1::Panel_sdl::writeImage(unsigned long, unsigned long, unsigned long, unsigned long, lgfx::v1::pixelcopy_t*, bool) [clone .cold]
+0000000000004630 T lgfx::v1::Panel_sdl::main(int (*)(bool*), unsigned int)
+00000000000048c0 W lgfx::v1::Touch_sdl::getTouchRaw(lgfx::v1::touch_point_t*, unsigned char)
+ESP-IDF
+--flash-mode dio --flash-freq 80m --flash-size 16MB
+0x9000 partition_table/partition-table.bin
+0x2000 bootloader/bootloader.bin
+0x20000 agentpod.bin
+CONFIG_ESP_TLS_PSK_VERIFICATION=y
+CONFIG_ESP_HOSTED_ENABLED=y
+CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y
+CONFIG_ESP_HOSTED_SDIO_SLOT=1
+CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y
+CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=42
+CONFIG_ESP_HOSTED_SDIO_PIN_CMD=44
+CONFIG_ESP_HOSTED_SDIO_PIN_CLK=43
+CONFIG_ESP_HOSTED_SDIO_PIN_D0=45
+CONFIG_ESP_HOSTED_SDIO_PIN_D2=47
+CONFIG_ESP_HOSTED_SDIO_PIN_D3=48
+CONFIG_ESP_HOSTED_SDIO_PIN_D1=46
+4002c7e8 T orbit::net::begin()
+4000f990 T esp_hosted_init
+400765ba T esp_tls_conn_new_sync
+4000f8b6 W esp_wifi_connect
+4000fb42 T esp_wifi_remote_init
+4000f8ba W esp_wifi_set_config
+4000f8bc W esp_wifi_set_storage
+4001be8c T rpc_wifi_set_storage
+4005a4e8 T usb_serial_jtag_driver_install
+SHA-256
+63304b577358cda3c55ab36c2edb48247be22b98dbe397e0e8af9994ab28313f  components/M5GFX/examples/PlatformIO_SDL/src/sdl_main.cpp
+79e9240c64370006e6ca37d2e84b23fb7cd6fcc4a09b6eacff44f1509f45d266  components/M5GFX/src/lgfx/v1/platforms/sdl/Panel_sdl.inl
+64662bd0e169a09d07c9e3d988c26474c8a6ae73378a09a9ee0325b75ef5c91d  main/main.cpp
+3dcc2f4aa7e9b0ec37606d655fc5c513e2da3c97a8a6b714dad1bb44092a978e  main/orbit.cpp
+ec28fb7d2662ee937c75242e1f9c744a979f68d74f35914ca7fadddb25967d45  main/wifi.cpp
+fa77a189f84d3451d71fa19fa6b1fab00d6feb29d71fb60a02d06b4379299377  main/orbit.h
+c3ebab11e480b34f783ac1a9428cb3b1156430390b61417e627a692ecce2114d  main/wire.h
+5508563f4b9a1dd11ec3a41234ba66708bddfa12232ad9655250b96171a84674  main/wifi.h
+0a29904a727a8bf047498e5834f9e14bfe0cb47d2d0076cf7c16584003ba5a3a  sim/native.cpp
+2d9ee8d53bfbed9d7c20fcd0bbfc3899e47c4a77b1c06e2677a5828a0f7faa32  sim/orbit-sim
+a3a94ee0ec3a4003162991dbc9e9c1848bfab30d667436ef50b6e905ab3b7aec  bridge/Orbit.html
+69b049822a323e600af5f7f2e2e14cc6fae45ff3a8e9cf4dddca36629cbb5e34  orbit.py
+603f83a01ac7e8db98858408338181ab8cfb6a57be5b4dc3b429e255e375d6e9  evidence/WiFi.mp4
+2e117548f586ef3dd091f4f5ddc94f9e9280f260810c63f27ddb24de39c42520  firmware/agentpod.bin
+46468e45d65e195fcc9568f0c0c3f295bd9c55d9e469fa613583518d4c0f5012  firmware/bootloader.bin
+d630d0773c914d0692d19ba2c2e7d85f70e8c2e6de9a05a82191975cbff370b5  firmware/partition-table.bin

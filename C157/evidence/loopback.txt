@@ -1,0 +1,19 @@
+PASS 浏览器暂停、继续、确认取消、重新启动
+PASS 浏览器长按置顶
+PASS 演示数据不会覆盖设备
+PASS live=1 snap=0 lost=0 total=2 step=1 failed=1
+PASS 串口任务只发送数字摘要   2 0,1,2,1,2 3,0,0,0,9
+PASS SDL -> browser   ORBIT 4 1
+PASS 从设备第二张卡片打开电脑上对应的任务详情
+PASS SDL -> browser   ORBIT 0 0
+PASS mic=0
+PASS 未授权时不启动麦克风
+PASS SDL -> browser   ORBIT 0 0
+PASS mic=3 answer=3
+PASS 使用模拟识别结果筛选异常，检查朗读内容
+PASS SDL -> browser   ORBIT 2 0
+PASS page=任务队列 filter=3
+PASS step=2 running=0 failed=1
+PASS 轮询文件追加事件，设备显示完成
+PASS lost=1
+PASS 断开串口、撤销会话

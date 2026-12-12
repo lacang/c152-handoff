@@ -1,0 +1,6 @@
+C157 USB 双向检查通过。
+C157 USB 双向检查通过。
+设备已确认保存配置，等待设备重启。
+C157 USB 双向检查通过。
+设备已清除无线配置。
+PASS USB setup protocol over a PTY. Simulated responses, six invalid cases, Unicode SSID and binary PSK. No NVS or physical USB.

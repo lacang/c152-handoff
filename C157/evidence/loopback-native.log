@@ -1,0 +1,77 @@
+M5GFX 0.3.1 | Panel_sdl | driver=x11 | 480x480
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=0 lost=0 running=2 waiting=1 failed=1 total=7 range=15 history=0 frozen=0 muted=0 step=3 events=12 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=0 lost=0 running=2 waiting=1 failed=1 total=7 range=15 history=0 frozen=0 muted=0 step=3 events=12 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=0 lost=0 running=2 waiting=1 failed=1 total=7 range=15 history=0 frozen=0 muted=0 step=3 events=12 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=0 lost=0 running=2 waiting=1 failed=1 total=7 range=15 history=0 frozen=0 muted=0 step=3 events=12 snap=0 answer=-1
+ORBIT C157 2 61729082
+ORBIT ACK 61729083
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 61729084
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT 4 1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 61729085
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=任务详情 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=1 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=1 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT 0 0
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 61729086
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT 2 0
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 61729087
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=1 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=1 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT 0 0
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=2 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=3 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=3
+ORBIT ACK 61729088
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=3 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=3
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=3 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=3
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=3 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=3
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=3 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=3
+page=语音助手 pin=0 selected=1 status=异常 filter=-1 offset=0 mic=3 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=3
+ORBIT 2 0
+page=任务队列 pin=0 selected=1 status=异常 filter=3 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 61729089
+page=任务队列 pin=0 selected=1 status=异常 filter=3 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=2 events=3 snap=0 answer=-1
+page=任务队列 pin=0 selected=1 status=异常 filter=3 offset=0 mic=0 live=1 lost=1 running=0 waiting=0 failed=1 total=2 range=15 history=0 frozen=0 muted=0 step=2 events=3 snap=0 answer=-1
