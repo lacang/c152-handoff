@@ -1,0 +1,20 @@
+PASS 浏览器本地服务拒绝无授权写入与目录读取
+PASS TLS 成功且固件握手通过，未导入时只显示在线
+PASS {'live': 1, 'step': 1, 'total': 1, 'running': 1}
+PASS 无线反向请求定位桌面详情
+PASS {'status': '待更新', 'running': 0, 'lost': 0}
+PASS 模拟文件静默超过 60 秒后，网络在线且任务状态待更新
+PASS {'status': '执行中', 'running': 1}
+PASS {'lost': 1, 'step': 1}
+PASS 断开 TLS 保留最后收到的任务
+PASS {'lost': 0, 'step': 1}
+PASS 自动重连、重新握手和刷新
+PASS {'status': '已完成', 'running': 0}
+PASS {'lost': 1}
+PASS 暂停同步且浏览器无异常
+无线设备已通过密钥验证，等待看板。
+PASS TLSv1.2 PSK-AES128-GCM-SHA256
+无线设备已断开，等待重连。
+PASS TLSv1.2 PSK-AES128-GCM-SHA256
+无线设备已通过密钥验证，等待看板。
+无线设备已断开，等待重连。

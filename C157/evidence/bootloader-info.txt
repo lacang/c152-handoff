@@ -1,0 +1,32 @@
+esptool v5.7.0
+Image size: 24128 bytes
+
+ESP32-P4 Image Header
+=====================
+Image version: 1
+Entry point: 0x4ffab2ca
+Segments: 3
+Flash size: 16MB
+Flash freq: 80m
+Flash mode: DIO
+
+ESP32-P4 Extended Image Header
+==============================
+WP pin: 0xee (disabled)
+Flash pins drive settings: clk_drv: 0x0, q_drv: 0x0, d_drv: 0x0, cs0_drv: 0x0, hd_drv: 0x0, wp_drv: 0x0
+Chip ID: 18 (ESP32-P4)
+Minimal chip revision: v3.0, (legacy min_rev = 0)
+Maximal chip revision: v3.99
+
+Segments Information
+====================
+Segment   Length   Load addr   File offs  Memory types
+-------  -------  ----------  ----------  ------------
+      0  0x015d4  0x4ffb60d0  0x00000018
+      1  0x01078  0x4ffab2c0  0x000015f4
+      2  0x037a0  0x4ffadfc0  0x00002674
+
+ESP32-P4 Image Footer
+=====================
+Checksum: 0xcd (valid)
+Validation hash: 10a11d2fb096f25539137e4a866c49c56509f4f87fc0feef0099833947271723 (valid)

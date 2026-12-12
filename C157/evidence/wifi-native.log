@@ -1,0 +1,74 @@
+M5GFX 0.3.1 | Panel_sdl | driver=x11 | 480x480
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=0 lost=0 running=2 waiting=1 failed=1 total=7 range=15 history=0 frozen=0 muted=0 step=3 events=12 snap=0 answer=-1
+ORBIT C157 2 1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=0 lost=0 running=2 waiting=1 failed=1 total=7 range=15 history=0 frozen=0 muted=0 step=3 events=12 snap=0 answer=-1
+ORBIT C157 2 88209868
+ORBIT C157 2 88209869
+ORBIT ACK 88209870
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT C157 2 1
+ORBIT ACK 88209871
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 88209872
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 88209873
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT C157 2 1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 88209874
+ORBIT 4 0
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 88209875
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=任务详情 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 88209876
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT C157 2 1
+ORBIT ACK 88209877
+page=工作台 pin=0 selected=0 status=待更新 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=待更新 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 88209878
+page=工作台 pin=0 selected=0 status=待更新 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=待更新 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=2 snap=0 answer=-1
+ORBIT ACK 88209879
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=1 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=1 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=1 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+ORBIT C157 2 1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=1 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+ORBIT C157 2 78492377
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=1 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=3 snap=0 answer=-1
+ORBIT ACK 78492378
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 78492379
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=执行中 filter=-1 offset=0 mic=0 live=1 lost=0 running=1 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=1 events=1 snap=0 answer=-1
+ORBIT ACK 78492380
+page=工作台 pin=0 selected=0 status=已完成 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=2 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=已完成 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=2 events=2 snap=0 answer=-1
+ORBIT C157 2 1
+ORBIT ACK 78492381
+page=工作台 pin=0 selected=0 status=已完成 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=2 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=已完成 filter=-1 offset=0 mic=0 live=1 lost=0 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=2 events=2 snap=0 answer=-1
+page=工作台 pin=0 selected=0 status=已完成 filter=-1 offset=0 mic=0 live=1 lost=1 running=0 waiting=0 failed=0 total=1 range=15 history=0 frozen=0 muted=0 step=2 events=2 snap=0 answer=-1

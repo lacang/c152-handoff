@@ -1,0 +1,9 @@
+4002c7e8 T orbit::net::begin()
+4000f990 T esp_hosted_init
+400765ba T esp_tls_conn_new_sync
+4000f8b6 W esp_wifi_connect
+4000fb42 T esp_wifi_remote_init
+4000f8ba W esp_wifi_set_config
+4000f8bc W esp_wifi_set_storage
+4001be8c T rpc_wifi_set_storage
+4005a4e8 T usb_serial_jtag_driver_install

@@ -1,0 +1,6 @@
+320 320 294
+390 390 359
+600 600 480
+950 950 480
+1200 1200 480
+OK — dashboard, queue, detail, simulated confirmation, voice dialog, multi-JSONL, usage, escaping, file append, five viewport widths. []
